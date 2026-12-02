@@ -20,15 +20,31 @@ struct LogLine: Identifiable, Hashable {
     }
 }
 
-/// A road surface ready for MapKit: polygons (with holes) and pins for junctions left round.
+/// A road surface ready for MapKit: polygons (with holes) and pins for junctions left round;
+/// for a line file (--line), its lines and photos.
 struct MapSurface: Sendable {
     struct Polygon: Sendable { let exterior: [CLLocationCoordinate2D]; let holes: [[CLLocationCoordinate2D]] }
-    struct Pin: Identifiable, Sendable { let id: Int; let coordinate: CLLocationCoordinate2D; let title: String; let detail: String }
+    struct Pin: Identifiable, Sendable {
+        enum Kind: Sendable { case junction, photo, photoByTime }
+        let id: Int; let coordinate: CLLocationCoordinate2D; let title: String; let detail: String
+        var kind = Kind.junction
+    }
     var polygons: [Polygon] = []
+    var lines: [[CLLocationCoordinate2D]] = []
     var pins: [Pin] = []
     var description = ""
 
-    var isEmpty: Bool { polygons.isEmpty && pins.isEmpty }
+    var isEmpty: Bool { polygons.isEmpty && pins.isEmpty && lines.isEmpty }
+
+    var mkLines: [MKPolyline] { lines.map { MKPolyline(coordinates: $0, count: $0.count) } }
+
+    /// Adds another file's shapes (a run's line file to its surface).
+    mutating func merge(_ other: MapSurface) {
+        polygons += other.polygons
+        lines += other.lines
+        let base = (pins.map(\.id).max() ?? 0) + 1
+        pins += other.pins.map { Pin(id: base + $0.id, coordinate: $0.coordinate, title: $0.title, detail: $0.detail, kind: $0.kind) }
+    }
 
     var mkPolygons: [MKPolygon] {
         polygons.map { p in
@@ -46,8 +62,8 @@ struct MapSurface: Sendable {
                 r = r.map { $0.union(one) } ?? one
             }
         }
-        for p in pins {
-            let pt = MKMapPoint(p.coordinate)
+        for c in pins.map(\.coordinate) + lines.joined() {
+            let pt = MKMapPoint(c)
             let one = MKMapRect(x: pt.x, y: pt.y, width: 0, height: 0)
             r = r.map { $0.union(one) } ?? one
         }
@@ -87,16 +103,23 @@ struct MapSurface: Sendable {
         }
         var n = 0
         for el in root.iter() {
-            if el.local == "Polygon" {
+            if el.local == "LineString", let c = el.iter().first(where: { $0.local == "coordinates" }) {
+                let line = coords(c.text)
+                if line.count >= 2 { lines.append(line) }
+            } else if el.local == "Polygon" {
                 guard let outer = ring(el.children.first { $0.local == "outerBoundaryIs" }), outer.count >= 3 else { continue }
                 let holes = el.children.filter { $0.local == "innerBoundaryIs" }.compactMap { ring($0) }
                 polygons.append(Polygon(exterior: outer, holes: holes))
             } else if el.local == "Placemark", let pt = el.iter().first(where: { $0.local == "Point" }),
                       let c = pt.iter().first(where: { $0.local == "coordinates" }), let ll = coords(c.text).first {
+                // A line file's GPS points (#fix) stay off the map; its photos show.
+                let style = el.children.first { $0.local == "styleUrl" }?.text ?? ""
+                if style == "#fix" { continue }
                 n += 1
                 let name = el.children.first { $0.local == "name" }?.text ?? "Point \(n)"
                 let desc = el.children.first { $0.local == "description" }?.text ?? ""
-                pins.append(Pin(id: n, coordinate: ll, title: name, detail: desc))
+                let kind: Pin.Kind = !style.hasPrefix("#wt") ? .junction : style.hasSuffix("ByTime") ? .photoByTime : .photo
+                pins.append(Pin(id: n, coordinate: ll, title: name, detail: desc, kind: kind))
             } else if el.local == "Document", description.isEmpty {
                 description = el.children.first { $0.local == "description" }?.text ?? ""
             }
@@ -236,6 +259,44 @@ final class RoadJobs: ObservableObject {
         return url
     }
 
+    /// Writes the photo lists (Inputs/photos_<dates>.csv) that argv or batch rows name, from
+    /// the photo library, just before a run. Without access to the photos the lists are left
+    /// empty, and the note to show is returned.
+    func preparePhotoLists(argv: [String], rows: [[String: String]] = [], ask: Bool) async -> String? {
+        var specs: [String: String] = [:]
+        var i = 0
+        while i < argv.count {
+            i += 1
+            guard argv[i - 1] == "--photos" else { continue }
+            while i < argv.count && !argv[i].hasPrefix("--") {
+                if let s = PhotoList.dateSpec(of: argv[i]) { specs[argv[i]] = s }
+                i += 1
+            }
+        }
+        for r in rows {
+            for p in (r["photos"] ?? "").split(separator: ";") {
+                let path = p.trimmingCharacters(in: .whitespaces)
+                if let s = PhotoList.dateSpec(of: path) { specs[path] = s }
+            }
+        }
+        guard !specs.isEmpty else { return nil }
+        var access = PhotoLibrary.currentAccess
+        if access == nil && ask { access = await PhotoLibrary.requestAccess() }
+        let allowed = access == .allowed || access == .limited
+        try? FileManager.default.createDirectory(at: inputsDirectory, withIntermediateDirectories: true)
+        for (path, spec) in specs {
+            let window = PhotoList.window(spec)
+            var photos: [PhotoInfo] = []
+            if allowed {
+                photos = await Task.detached(priority: .userInitiated) {
+                    PhotoLibrary.items(from: window.lowerBound, to: window.upperBound)
+                }.value
+            }
+            try? PhotoList.csv(photos).write(to: url(forArg: path), atomically: true, encoding: .utf8)
+        }
+        return allowed ? nil : "Waytrace can't see your photos (Settings › Privacy & Security › Photos), so this run doesn't use them."
+    }
+
     /// Start a run. Returns the job, or nil if one is already running. `automatic` runs (the
     /// daily road map) always notify when they finish; others only if you've left the app.
     @discardableResult
@@ -277,12 +338,17 @@ final class RoadJobs: ObservableObject {
         }
         pacer.inBackground = UIApplication.shared.applicationState == .background
         let threadPacer = pacer
+        let outDir = outputDirectory
 
         let thread = Thread {
             threadPacer.attachToCurrentThread()
             defer { threadPacer.detach() }
             let result = engine.run(argv)
-            let surface = MapSurface(geometry: engine.lastSurface, pins: engine.lastPins)
+            var surface = MapSurface(geometry: engine.lastSurface, pins: engine.lastPins)
+            if let line = engine.lastLineOutput {
+                let u = line.hasPrefix("/") ? URL(fileURLWithPath: line) : outDir.appendingPathComponent(line)
+                if let data = try? Data(contentsOf: u), let s = try? MapSurface(kml: data) { surface.merge(s) }
+            }
             let outputs = engine.outputs
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { RoadJobs.shared.finish(job, result, surface, outputs) }

@@ -232,6 +232,11 @@ recording between the points just before and after it. Each marker also
 records the times of those two points (`point_before_time`,
 `point_after_time`), so the photos slot into the recording's sequence of points.
 
+With **Use my photos** on (Roads › GPS history, on by default), the photos also
+help find the roads: each one with a location, taken during a trip, is one more
+point of that trip for the map matching, if it fits where the trip went at the
+time (see Roads below).
+
 A run keeps going when you switch to another app: while it works, location
 updates at cell-tower accuracy (no GPS) keep Waytrace running, and the engine
 paces itself in the background so iOS doesn't stop it for using too much CPU.
@@ -350,10 +355,28 @@ matching and batches. It needs a network connection for the map data.
 - **GPS history** takes Waytrace recordings (**Add a recording**) and any file
   the script reads: Timeline.json / location-history.json, Takeout
   Records.json and Semantic Location History, GPX, KML, GeoJSON.
+- **Use my photos** (GPS history › Photos, on by default) gives the run your
+  photos and videos from those dates (`--photos`). Just before the run,
+  Waytrace writes their names, times and places from the library to
+  `Inputs/photos_<dates>.csv`. A photo with a location, taken during a trip,
+  becomes one more point of that trip, at its time, so the roads between
+  Timeline's sparse points are found more reliably. A photo is only used if
+  getting to it and back on course was possible in the time between the
+  trip's points either side; photos taken while you were stopped aren't used.
+  The log counts what was used and left out. On a computer, road_to_kml.py
+  reads photo folders instead (`--photos "D:\Pictures\iPhone"`).
+- **Also save the line** (GPS history › Line) also saves every point of those
+  dates as a line KML in the layout of a recording's KML, with the photos as
+  camera markers and vertices in time order: `track_2026-10-30_line.kml`
+  (`--line`). **Line only** makes just that file, with no map downloads.
+  Stops are included, as in a recording; the line breaks where 30 minutes or
+  more passed and you moved over 1 km. So a Google Timeline day gets the same
+  kind of line file as a Waytrace recording.
 - **Map roads traveled** on a recording's page runs GPS history on that
   recording alone, with the GPS history tab's source and surface options.
 - **Run** shows the live log (cancel any time), the result on a map (Streets
-  or Satellite, red pins for junctions left round) and share buttons for the
+  or Satellite, red pins for junctions left round, a line file's red line and
+  photos) and share buttons for the
   KML. **Output files** lists every KML written, to show on the map, share or
   delete.
 - **Same run from a terminal** shows the matching `python road_to_kml.py ...`
@@ -412,6 +435,7 @@ stay in step.
 | `Backup.swift` | Copies to the iCloud Drive folder, and deletes backed-up recordings from the phone |
 | `Notifier.swift` | Run-finished and signing-expiry notifications |
 | `RunKeepAlive.swift` | Keeps a Road to KML run alive in the background |
+| `Logic/PhotoList.swift` | The photo list a GPS history run reads (`--photos`) |
 | `PhotoLibrary.swift` | Reads photo times and places for the KML, the daily road map and the Photos tab |
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |

@@ -7,6 +7,7 @@ Nominatim / Census servers from test_road_to_kml.py, and saves what it made:
 
     OUT_DIR/manifest.json        one entry per job: name, argv, exit code, output name
     OUT_DIR/<name>.kml           the KML road_to_kml.py wrote
+    OUT_DIR/<name>_line.kml      the line KML, for jobs with --line or --line-only
     OUT_DIR/inputs/...           GPS files the --track jobs read
 
 RoadKit's CrossCheckTests (the Swift port, in the Waytrace app) then runs the
@@ -16,6 +17,7 @@ surface. CI runs the pair on every push, so the two stay in step.
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -68,6 +70,25 @@ def records(path):
         json.dump({"locations": locs}, fh)
 
 
+def photos(path):
+    """A photo list like Waytrace's, for the Timeline drive above: one on the route
+    (used for matching and on the line), one with no location (placed on the line by
+    time), one 6 km off the route (left out of matching), one the day before (not on
+    the line) and one taken while stopped later on."""
+    def at(minutes):
+        return (datetime(2026, 10, 30, 9, 0) + timedelta(minutes=minutes)).isoformat() + "-04:00"
+    lat, lon = T.ll(0, 1.2)
+    rows = [("IMG_0101", at(0.75), f"{lat:.7f}", f"{lon:.7f}", "5", "31.5", "0"),
+            ("IMG_0102", at(2.25), "", "", "", "", "0"),
+            ("IMG_0103", at(1.5), "38.99", "-77.07", "", "", "0"),
+            ("IMG_0104", at(-24 * 60), f"{lat:.7f}", f"{lon:.7f}", "", "", "0"),
+            ("IMG_0105", at(45), f"{lat:.7f}", f"{lon:.7f}", "", "", "1")]
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(",".join(T.rt.PHOTO_LIST_COLUMNS) + "\n")
+        for r in rows:
+            fh.write(",".join(r) + "\n")
+
+
 a, b = T.ll(1, 3), T.ll(2, 3)
 CONN = ["--road", "Connecticut Ave NW", "--state", "DC"]
 JOBS = [
@@ -95,8 +116,14 @@ JOBS = [
     ("recording", ["--track", "Records.json", "--date", "2026-10-30"], "Records.json"),
     ("recording_walk", ["--track", "Records.json", "--date", "2026-10-30", "--travel-modes", "walk",
                         "--no-outlines"], "Records.json"),
+    ("track_photos_line", ["--track", "Timeline.json", "--date", "2026-10-30", "--photos", "photos.csv", "--line",
+                           "--no-outlines"], "Timeline.json;photos.csv"),
+    ("line_only", ["--track", "Timeline.json", "--date", "2026-10-30", "--photos", "photos.csv", "--line-only"],
+     "Timeline.json;photos.csv"),
+    ("recording_line", ["--track", "Records.json", "--date", "2026-10-30", "--line-only", "--output", "rec.kml"],
+     "Records.json"),
 ]
-MAKERS = {"Timeline.json": timeline, "Records.json": records}
+MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos}
 
 
 def main(out_dir):
@@ -110,12 +137,17 @@ def main(out_dir):
         work = tempfile.mkdtemp(prefix=f"xc_{name}_")
         os.chdir(work)
         try:
-            if needs:
-                shutil.copy(os.path.join(out_dir, "inputs", needs), needs)
+            for need in (needs or "").split(";"):
+                if need:
+                    shutil.copy(os.path.join(out_dir, "inputs", need), need)
             code, text, result = T.run_main(argv)
-            entry = {"name": name, "argv": argv, "input": needs, "code": code, "output": result}
+            line = next((m for m in re.findall(r"Saved: (\S+)", text) if m.endswith("_line.kml")
+                         or "--line-only" in argv), None)
+            entry = {"name": name, "argv": argv, "input": needs, "code": code, "output": result, "line": line}
             if code == 0 and result:
                 shutil.copy(result, os.path.join(out_dir, f"{name}.kml"))
+            if code == 0 and line:
+                shutil.copy(line, os.path.join(out_dir, f"{name}_line.kml"))
             manifest.append(entry)
             print(f"{name:16} exit {code}  {result or ''}")
             if code not in (0, 1):

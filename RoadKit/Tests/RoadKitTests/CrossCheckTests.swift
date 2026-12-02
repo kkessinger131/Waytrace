@@ -14,6 +14,8 @@ final class CrossCheckTests: EngineTestCase {
         let input: String?
         let code: Int
         let output: String?
+        /// The line KML (--line, --line-only), compared word for word.
+        let line: String?
     }
 
     func testSameRoadSurfaceAsPython() throws {
@@ -28,7 +30,7 @@ final class CrossCheckTests: EngineTestCase {
             // A fresh folder and fresh fakes for every job, like a new run of the script.
             try setUpWithError()
             defer { try? tearDownWithError() }
-            if let input = job.input {
+            for input in (job.input ?? "").split(separator: ";").map(String.init) where !input.isEmpty {
                 try FileManager.default.copyItem(at: base.appendingPathComponent("inputs").appendingPathComponent(input),
                                                   to: path(input))
             }
@@ -36,6 +38,14 @@ final class CrossCheckTests: EngineTestCase {
             XCTAssertEqual(code, job.code, "\(job.name): exit code\n\(log)")
             XCTAssertEqual(out, job.output, "\(job.name): output file name")
             guard job.code == 0, code == 0, let out else { continue }
+            if let line = job.line {
+                let swiftLine = try String(contentsOf: path(line), encoding: .utf8)
+                let pythonLine = try String(contentsOf: base.appendingPathComponent("\(job.name)_line.kml"), encoding: .utf8)
+                XCTAssertEqual(swiftLine, pythonLine, "\(job.name): the line KML differs from Python's")
+                report.append(job.name.padding(toLength: 16, withPad: " ", startingAt: 0)
+                              + " line KML " + (swiftLine == pythonLine ? "identical" : "DIFFERS"))
+            }
+            if job.argv.contains("--line-only") { continue }
 
             try FileManager.default.copyItem(at: base.appendingPathComponent("\(job.name).kml"), to: path("python.kml"))
             let swift = try readKML(out)

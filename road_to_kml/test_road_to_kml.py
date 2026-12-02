@@ -1234,6 +1234,221 @@ class TrackEndToEndTests(TempDirTest):
         self.assertIn("No trips", out)
 
 
+# ===========================================================================
+# Photos and the line (--photos, --line, --line-only)
+# ===========================================================================
+import struct                       # noqa: E402
+
+def _ifd(entries, start):
+    """entries: [(tag, type, count, raw bytes)] sorted; returns bytes laid out at offset `start`."""
+    n = len(entries)
+    data_off = start + 2 + 12 * n + 4
+    head, tail = struct.pack("<H", n), b""
+    for tag, typ, count, raw in sorted(entries):
+        if len(raw) <= 4:
+            head += struct.pack("<HHI", tag, typ, count) + raw.ljust(4, b"\0")
+        else:
+            head += struct.pack("<HHII", tag, typ, count, data_off + len(tail))
+            tail += raw + (b"\0" if len(raw) % 2 else b"")
+    return head + struct.pack("<I", 0) + tail
+
+def _ascii(s): b = s.encode() + b"\0"; return (2, len(b), b)
+def _rats(*vals):
+    raw = b"".join(struct.pack("<II", int(round(v * 10000)), 10000) for v in vals)
+    return (5, len(vals), raw)
+def _dms(x):
+    x = abs(x); d = int(x); m = int((x - d) * 60); s = (x - d - m / 60) * 3600
+    return _rats(d, m, s)
+
+def jpeg_with_exif(when=None, offset=None, lat=None, lon=None, acc=None, alt=None, gps_time=None):
+    exif = []
+    if when: exif.append((0x9003,) + _ascii(when))
+    if offset: exif.append((0x9011,) + _ascii(offset))
+    gps = []
+    if lat is not None:
+        gps += [(1,) + _ascii("N" if lat >= 0 else "S"), (2,) + _dms(lat),
+                (3,) + _ascii("E" if lon >= 0 else "W"), (4,) + _dms(lon)]
+    if acc is not None: gps.append((0x1F,) + _rats(acc))
+    if alt is not None: gps += [(5, 1, 1, bytes([0 if alt >= 0 else 1])), (6,) + _rats(abs(alt))]
+    if gps_time:
+        d, (h, m, s) = gps_time
+        gps += [(0x1D,) + _ascii(d), (7,) + _rats(h, m, s)]
+    # IFD0 with pointers; sizes are fixed so lay out IFD0, then Exif IFD, then GPS IFD
+    ifd0_entries = lambda e_off, g_off: [(0x8769, 4, 1, struct.pack("<I", e_off))] + (
+        [(0x8825, 4, 1, struct.pack("<I", g_off))] if gps else [])
+    ifd0_len = len(_ifd(ifd0_entries(0, 0), 8))
+    e_off = 8 + ifd0_len
+    exif_b = _ifd(exif, e_off)
+    g_off = e_off + len(exif_b)
+    gps_b = _ifd(gps, g_off) if gps else b""
+    tiff = b"II*\0" + struct.pack("<I", 8) + _ifd(ifd0_entries(e_off, g_off), 8) + exif_b + gps_b
+    app1 = b"Exif\0\0" + tiff
+    return b"\xff\xd8\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1 + b"\xff\xd9"
+
+
+try:
+    import exifread                 # noqa: F401
+    HAVE_EXIFREAD = True
+except ImportError:
+    HAVE_EXIFREAD = False
+
+T_DAY = datetime(2026, 10, 30, 9, 0, tzinfo=timezone(timedelta(hours=-4)))
+
+
+def photo_list(path, rows):
+    """Write a photo list CSV like Waytrace's: (name, minutes after 9:00, lat, lon[, acc])."""
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(rt.PHOTO_LIST_COLUMNS)
+        for r in rows:
+            name, minutes, lat, lon = r[:4]
+            acc = r[4] if len(r) > 4 else ""
+            t = (T_DAY + timedelta(minutes=minutes)).isoformat()
+            w.writerow([name, t, "" if lat is None else lat, "" if lon is None else lon, acc, "", "0"])
+    return path
+
+
+class PhotoTests(TempDirTest):
+    def sparse_trip(self):
+        """Two Timeline-style points 4 minutes apart, on Cathedral and Porter midway
+        between Wisconsin and Connecticut: either avenue fits."""
+        pts = [rt.TrackPoint(T_DAY, *ll(0, 2.5), None, "IN_PASSENGER_VEHICLE", "timeline"),
+               rt.TrackPoint(T_DAY + timedelta(minutes=4), *ll(4, 2.5), None, "IN_PASSENGER_VEHICLE", "timeline")]
+        return rt.Trip("drive", pts)
+
+    def test_photo_list(self):
+        photo_list("p.csv", [("IMG_1", 2, *ll(2, 2), 6), ("IMG_2", 3, None, None), ("IMG_3", 5, 0, 0)])
+        got = rt.read_photos(["p.csv"], log=lambda *a: None)
+        self.assertEqual([p.name for p in got], ["IMG_1", "IMG_2", "IMG_3"])
+        self.assertEqual((got[0].acc, got[0].t), (6.0, T_DAY + timedelta(minutes=2)))
+        self.assertIsNone(got[1].lat)
+        self.assertIsNone(got[2].lat, "0,0 is no location")
+
+    @unittest.skipUnless(HAVE_EXIFREAD, "exifread not installed")
+    def test_photo_folder(self):
+        os.makedirs("pics/sub")
+        with open("pics/IMG_0001.JPG", "wb") as fh:
+            fh.write(jpeg_with_exif("2026:10:30 09:02:00", "-04:00", 38.9312345, -77.0612345, 4.5, 31.2))
+        with open("pics/sub/IMG_0002.HEIC", "wb") as fh:     # GPS clock only (UTC)
+            fh.write(jpeg_with_exif("2026:10:30 09:03:00", None, gps_time=("2026:10:30", (13, 3, 30))))
+        with open("pics/IMG_0003.JPG", "wb") as fh:          # no time zone at all
+            fh.write(jpeg_with_exif("2026:10:30 09:04:00", None))
+        with open("pics/notes.txt", "w") as fh:
+            fh.write("not a photo")
+        log = []
+        got = rt.read_photos(["pics"], log=log.append)
+        self.assertEqual([p.name for p in got], ["IMG_0001", "IMG_0002"])
+        a, b = got
+        self.assertEqual(a.t, T_DAY + timedelta(minutes=2))
+        self.assertAlmostEqual(a.lat, 38.9312345, places=6)
+        self.assertAlmostEqual(a.lon, -77.0612345, places=6)
+        self.assertEqual((a.acc, a.alt), (4.5, 31.2))
+        self.assertEqual(b.t, datetime(2026, 10, 30, 13, 3, 30, tzinfo=timezone.utc))
+        self.assertIsNone(b.lat)
+        self.assertIn("1 without a time and time zone (left out)", log[0])
+
+    def test_photos_steer_the_match(self):
+        net = grid_network("drive")
+        conn = {w["id"] for w in WAYS if w["tags"].get("name", "").startswith("Connecticut")}
+        wisc = {w["id"] for w in WAYS if w["tags"].get("name", "").startswith("Wisconsin")}
+        quiet = dict(log=lambda *a: None)
+        for side, ways, col in (("Wisconsin", wisc, 2), ("Connecticut", conn, 3)):
+            photo = rt.Photo("IMG_1", T_DAY + timedelta(minutes=2), *ll(2, col), 5.0, None, False)
+            (trip,) = rt.add_photos([self.sparse_trip()], [photo], **quiet)
+            self.assertEqual(len(trip.points), 3)
+            self.assertEqual(trip.points[1].seg, "photo")
+            got = rt.match_trip(net, trip, **quiet).way_ids
+            self.assertTrue(got & ways, f"photo on {side} should pull the route there: {got}")
+
+    def test_photos_that_dont_fit_are_left_out(self):
+        log = []
+        photos = [rt.Photo("far", T_DAY + timedelta(minutes=2), 38.99, -77.07, None, None, False),     # 6 km off
+                  rt.Photo("stopped", T_DAY + timedelta(minutes=30), *ll(2, 2), None, None, False),
+                  rt.Photo("nowhere", T_DAY + timedelta(minutes=2), None, None, None, None, False)]
+        (trip,) = rt.add_photos([self.sparse_trip()], photos, log=log.append)
+        self.assertEqual(len(trip.points), 2)
+        self.assertIn("0 added to the trips they were taken on", log[0])
+        self.assertIn("1 taken while stopped or outside these trips", log[0])
+        self.assertIn("1 too far from where the trip went at the time", log[0])
+
+    def timeline(self, gap_hours=0):
+        """A Timeline drive 09:00-09:20 along Cathedral then up Connecticut."""
+        route = walk_points([(0, 0), (0, 3), (4, 3)], 250)
+        path = []
+        for i, (a, b) in enumerate(route):
+            t = T_DAY + timedelta(seconds=60 * i) + (timedelta(hours=gap_hours) if gap_hours and i >= 3 else timedelta(0))
+            if gap_hours and i >= 3:
+                a += 0.5                                   # 55 km north after the gap
+            path.append({"point": f"{a:.7f}°, {b:.7f}°", "time": t.isoformat()})
+        last = path[2] if gap_hours else path[-1]
+        data = {"semanticSegments": [
+            {"startTime": T_DAY.isoformat(), "endTime": last["time"],
+             "activity": {"start": {"latLng": path[0]["point"]}, "end": {"latLng": last["point"]},
+                          "topCandidate": {"type": "IN_PASSENGER_VEHICLE"}}},
+            {"startTime": T_DAY.isoformat(), "endTime": (T_DAY + timedelta(hours=8)).isoformat(),
+             "timelinePath": path}]}
+        with open("Timeline.json", "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        return "Timeline.json", len(route) + 2      # the path, and the activity's start and end
+
+    def test_line_only(self):
+        tl, n = self.timeline()
+        photo_list("p.csv", [("IMG_10", 2.5, *ll(0, 1.2), 5),         # own location
+                             ("IMG_11", 6.5, None, None),               # placed by time
+                             ("IMG_12", 60 * 5, None, None),             # hours from any point: unplaced
+                             ("IMG_13", -60 * 24, *ll(1, 1))])           # the day before: not this line
+        code, out, path = run_main(["--track", tl, "--date", "2026-10-30", "--photos", "p.csv", "--line-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(path, "track_2026-10-30_line.kml")
+        self.assertFalse(QUERIES, "a line needs no downloads")
+        self.assertIn(f"Line: {n} point(s), 2 photo(s); 1 photo(s) without a location were too far", out)
+        text = open(path, encoding="utf-8").read()
+        coords = re.search(r"<LineString>.*?<coordinates>\s*(.*?)\s*</coordinates>", text, re.S).group(1).split()
+        self.assertEqual(len(coords), n + 2, "every point plus a vertex per photo")
+        lon, lat = ll(0, 1.2)[1], ll(0, 1.2)[0]
+        names = re.findall(r"<Placemark><name>(.*?)</name>", text)        # points and photos
+        self.assertEqual(coords[names.index("IMG_10")], f"{lon:.7f},{lat:.7f}", "vertices in time order")
+        self.assertIn("<name>Points and photos (2 photos)</name>", text)
+        self.assertIn("<name>IMG_10</name><description>Taken 09:02:30, location from the photo. "
+                      "Between the points at 09:02:00 and 09:03:00.</description>", text)
+        self.assertIn("Taken 09:06:30, no location in the photo, so placed on the line by time.", text)
+        self.assertIn("#wtPhotoByTime", text)
+        self.assertNotIn("IMG_12", text)
+        self.assertNotIn("IMG_13", text)
+        self.assertEqual(names[names.index("IMG_10") - 1], "09:02:00", "time order")
+
+    def test_line_breaks_at_long_far_gaps(self):
+        tl, n = self.timeline(gap_hours=2)
+        code, out, path = run_main(["--track", tl, "--date", "2026-10-30", "--line-only", "--output", "mine.kml"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(path, "mine.kml", "--output names the line itself with --line-only")
+        self.assertEqual(open(path, encoding="utf-8").read().count("<LineString>"), 2)
+
+    def test_line_and_roads(self):
+        tl, _ = self.timeline()
+        photo_list("p.csv", [("IMG_10", 2.5, *ll(0, 1.2), 5)])
+        args = ["--track", tl, "--date", "2026-10-30", "--photos", "p.csv", "--line", "--no-outlines"]
+        code, out, path = run_main(args)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(path, "track_2026-10-30_osm.kml")
+        self.assertIn("Saved: track_2026-10-30_line.kml", out)
+        self.assertIn("Photos with a location: 1 added to the trips they were taken on.", out)
+        code, out, path = run_main(args + ["--output", "x.kml"])
+        self.assertEqual((code, path), (0, "x.kml"), out)
+        self.assertIn("Saved: x_line.kml", out)
+        code, out, path = run_main(args)
+        self.assertIn("Saved: track_2026-10-30_line_2.kml", out, "never replaced")
+
+    def test_options_go_with_track(self):
+        self.assertEqual(run_main(["--road", "x", "--state", "DC", "--line"])[0], 2)
+        self.assertEqual(run_main(["--road", "x", "--state", "DC", "--photos", "p.csv"])[0], 2)
+        code, out, _ = run_main(["--track", self.timeline()[0], "--photos", "missing_folder", "--line-only"])
+        self.assertEqual(code, 1)
+        self.assertIn("Photos: can't find missing_folder", out)
+        self.assertEqual(rk._batch_row_args({"photos": "a; b", "line": "yes", "line_only": "no"}),
+                         ["--photos", "a", "b", "--line"])
+
+
 class MirrorStatsTests(TempDirTest):
     def setUp(self):
         super().setUp()

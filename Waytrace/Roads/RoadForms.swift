@@ -207,6 +207,21 @@ struct TrackForm: Codable, Equatable {
     var junctions = true
     var outlines = OutlineChoice.on
     var shape = ShapeOptions()
+    /// Saved as optionals so forms saved by earlier versions still load.
+    var photosChoice: Bool?
+    var lineChoice: Bool?
+
+    /// Use the photos from the library taken on these dates (--photos).
+    var photos: Bool {
+        get { photosChoice ?? true }
+        set { photosChoice = newValue }
+    }
+
+    /// Also save the line KML (--line).
+    var line: Bool {
+        get { lineChoice ?? false }
+        set { lineChoice = newValue }
+    }
 
     static func ymd(_ d: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
@@ -236,6 +251,8 @@ struct TrackForm: Codable, Equatable {
         a += ["--date", dateSpec]
         if source != .auto { a += ["--source", source.rawValue] }
         if !modes.isEmpty && modes.count < 4 { a += ["--travel-modes", modes.joined(separator: ",")] }
+        if photos { a += ["--photos", PhotoList.argPath(dateSpec)] }
+        if line { a.append("--line") }
         if !junctions { a.append("--no-junctions") }
         outlineArgs(outlines, &a)
         shape.args(&a)
@@ -246,6 +263,8 @@ struct TrackForm: Codable, Equatable {
         var r: [String: String] = ["track": files.joined(separator: ";"), "date": dateSpec]
         if source != .auto { r["source"] = source.rawValue }
         if modes.count < 4 { r["travel_modes"] = modes.joined(separator: ",") }
+        if photos { r["photos"] = PhotoList.argPath(dateSpec) }
+        if line { r["line"] = "yes" }
         if !junctions { r["junctions"] = "no" }
         if outlines == .off { r["outlines"] = "no" } else if outlines == .both { r["outlines"] = "both" }
         shape.row(&r)
@@ -275,6 +294,8 @@ struct TrackForm: Codable, Equatable {
         drive = modes.contains("drive"); walk = modes.contains("walk"); bike = modes.contains("bike"); other = modes.contains("other")
         junctions = !BatchRows.isFalse(r["junctions"])
         outlines = BatchRows.outlineMode(r["outlines"])
+        photos = !(r["photos"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        line = BatchRows.isTrue(r["line"])
         shape = ShapeOptions(row: r)
     }
 }
@@ -330,8 +351,8 @@ struct XMLForm: Codable, Equatable {
 /// The batch: rows as CSV columns, saved between launches.
 enum BatchRows {
     static let columns = ["road", "state", "county", "city", "source", "from", "to", "track", "date", "travel_modes",
-                          "output", "notes", "lanes", "leftwidth", "rightwidth", "junctions", "ramps", "outlines",
-                          "strip_inner", "wait"]
+                          "photos", "line", "line_only", "output", "notes", "lanes", "leftwidth", "rightwidth", "junctions",
+                          "ramps", "outlines", "strip_inner", "wait"]
 
     static func isTrue(_ v: String?) -> Bool { ["y", "yes", "1", "true", "x", "on"].contains((v ?? "").trimmingCharacters(in: .whitespaces).lowercased()) }
     static func isFalse(_ v: String?) -> Bool { ["n", "no", "0", "false", "off"].contains((v ?? "").trimmingCharacters(in: .whitespaces).lowercased()) }
@@ -361,6 +382,8 @@ enum BatchRows {
         let whereText: String
         if m == .track {
             whereText = (r["date"] ?? "all dates") + (r["travel_modes"].map { ", \($0)" } ?? "")
+                + (r["photos"] != nil ? ", with photos" : "")
+                + (isTrue(r["line_only"]) ? ", line only" : isTrue(r["line"]) ? ", and the line" : "")
         } else {
             whereText = [r["city"], r["county"], r["state"]].compactMap { $0 }.joined(separator: ", ")
                 + (r["from"].map { ", \($0) to \(r["to"] ?? "")" } ?? "")

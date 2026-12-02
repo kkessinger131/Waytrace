@@ -2291,6 +2291,17 @@ def build_parser():
     parser.add_argument("--date", default=None,
                         help="With --track: day(s) to map — 2026-10-30, 2026-10, "
                              "2026-10-01..2026-10-31, or all.")
+    parser.add_argument("--photos", nargs="+", default=None, metavar="PATH",
+                        help="With --track: photos to use. Folders (with their subfolders) or files: "
+                             "JPEG, HEIC, PNG or TIFF photos, read for the time and place they were "
+                             "taken (needs: pip install exifread), or a photo list CSV as Waytrace "
+                             "writes. A photo taken during a trip adds a point to it; with --line, "
+                             "photos are also placed on the line.")
+    parser.add_argument("--line", action="store_true",
+                        help="With --track: also save every point (and photo) as a line KML, like "
+                             "a Waytrace recording's: <output>_line.kml")
+    parser.add_argument("--line-only", action="store_true",
+                        help="With --track: only save the line KML (no map downloads, no road surface)")
     parser.add_argument("--travel-modes", default="drive,walk,bike,other",
                         help="With --track: which trips to map (drive, walk, bike, other = mode unknown). "
                              "Flights, trains and ferries are always skipped. Default: all four.")
@@ -2359,6 +2370,8 @@ def main(argv=None):
 # ---------------------------------------------------------------------------
 
 def run_road(args, parser):
+    if args.photos or args.line or args.line_only:
+        parser.error("--photos, --line and --line-only go with --track")
     road_name = args.road.strip()
     city      = args.city.strip()
     county    = args.county.strip()
@@ -2676,14 +2689,46 @@ class TrackRoads:
         return ways, nodes, not (cells & self.missing)
 
 
-def _track_output_name(args, source_tags) -> str:
+def _track_output_name(args, source_tags, tag=None) -> str:
     if args.date and args.date.strip().lower() != "all":
         part = args.date.strip().replace("..", "_to_")
     else:
         part = _safe_name(re.sub(r"\.[^.]+$", "", args.track[0].replace("\\", "/").split("/")[-1]))
     stem = _safe_name(f"track_{part}") or "track"
-    suffix = "_" + "_".join(source_tags or ["osm"]) + ".kml"
+    suffix = "_" + (tag or "_".join(source_tags or ["osm"])) + ".kml"
     return stem[:MAX_FILENAME_LEN - len(suffix)].rstrip("._-") + suffix
+
+
+def _line_output_name(args) -> str:
+    """--line-only: --output as given; --line: --output with _line added; otherwise
+    track_<dates>_line.kml."""
+    out = args.output.strip()
+    if out and args.line_only:
+        return out
+    if out:
+        stem, ext = os.path.splitext(out)
+        return f"{stem}_line{ext or '.kml'}"
+    return _track_output_name(args, [], tag="line")
+
+
+def _write_line(args, points, activities, photos):
+    """Save the line KML. Returns its file name."""
+    pts = road_tracks.line_points(points, activities)
+    if len(pts) < 2:
+        print("ERROR: Not enough timed points on those dates to draw a line.")
+        sys.exit(1)
+    when = f" {args.date}" if args.date and args.date.strip().lower() != "all" else ""
+    text, placed, unplaced = road_tracks.line_kml(
+        f"Line: track{when}", ", ".join(os.path.basename(p) for p in args.track), pts, photos)
+    output = unique_output_path(_line_output_name(args))
+    with open(output, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    note = f", {placed} photo(s)" if photos else ""
+    if unplaced:
+        note += f"; {unplaced} photo(s) without a location were too far in time from any point to place"
+    print(f"\n  Line: {len(pts)} point(s){note}.")
+    print(f"  Saved: {output}")
+    return output
 
 
 def _junction_polys(net, res, on):
@@ -2751,9 +2796,17 @@ def run_tracks(args, parser):
     print(f"\n{'='*55}")
     print(f"  Road to KML  —  GPS track{' ' + args.date if args.date else ''}")
     print(f"{'='*55}")
-    print(f"  Source: {label}")
+    print("  Output: line only" if args.line_only else f"  Source: {label}")
     try:
-        trips = road_tracks.load_trips(args.track, args.date, travel)
+        photos = road_tracks.read_photos(args.photos) if args.photos else []
+        points, activities, visits = road_tracks.read_points(args.track, args.date)
+        line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
+        if args.line_only:
+            print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")
+            return line_output
+        trips = road_tracks.trips_from_points(points, activities, visits, travel)
+        if trips and photos:
+            trips = road_tracks.add_photos(trips, photos)
     except (ValueError, OSError) as e:
         print(f"ERROR: {e}")
         sys.exit(1)
@@ -2891,12 +2944,13 @@ BATCH_VALUE_COLUMNS = {
     "road": "--road", "state": "--state", "county": "--county", "city": "--city",
     "source": "--source", "output": "--output", "notes": "--notes", "lanes": "--lanes",
     "leftwidth": "--leftwidth", "rightwidth": "--rightwidth", "from": "--from", "to": "--to",
-    "track": "--track", "date": "--date", "travel_modes": "--travel-modes",
+    "track": "--track", "date": "--date", "travel_modes": "--travel-modes", "photos": "--photos",
 }
 BATCH_FLAG_COLUMNS = {   # column -> (flag when true, flag when false)
     "strip_inner": ("--strip-inner", None), "wait": ("--wait", None),
     "ramps": ("--ramps", None), "junctions": ("--junctions", "--no-junctions"),
-    "outlines": ("--outlines", "--no-outlines"),
+    "outlines": ("--outlines", "--no-outlines"), "line": ("--line", None),
+    "line_only": ("--line-only", None),
 }
 _TRUE = {"1", "y", "yes", "true", "x", "on"}
 _FALSE = {"0", "n", "no", "false", "off"}
@@ -2928,7 +2982,7 @@ def _batch_row_args(row: dict) -> list[str]:
             flag = BATCH_VALUE_COLUMNS[col]
             if col == "source":
                 tokens += [flag] + value.split(None, 1)
-            elif col == "track":
+            elif col in ("track", "photos"):
                 tokens += [flag] + [v.strip() for v in value.split(";") if v.strip()]
             else:
                 tokens += [flag, value]

@@ -118,7 +118,7 @@ extension RoadToKML {
         return (w, n, true)
     }
 
-    func trackOutputName(_ o: Options, _ sourceTags: [String]) -> String {
+    func trackOutputName(_ o: Options, _ sourceTags: [String], tag: String? = nil) -> String {
         var part: String
         if let d = o.date, Py.strip(d).lowercased() != "all" {
             part = Py.strip(d).replacingOccurrences(of: "..", with: "_to_")
@@ -128,8 +128,60 @@ extension RoadToKML {
         }
         var stem = Planning.safeName("track_\(part)")
         if stem.isEmpty { stem = "track" }
-        let suffix = "_" + (sourceTags.isEmpty ? ["osm"] : sourceTags).joined(separator: "_") + ".kml"
+        let suffix = "_" + (tag ?? (sourceTags.isEmpty ? ["osm"] : sourceTags).joined(separator: "_")) + ".kml"
         return String(stem.prefix(Planning.maxFilenameLength - suffix.count)).trimmingTrailing(in: "._-") + suffix
+    }
+
+    /// _line_output_name: --line-only: --output as given; --line: --output with _line added;
+    /// otherwise track_<dates>_line.kml.
+    func lineOutputName(_ o: Options) -> String {
+        let out = Py.strip(o.output)
+        if !out.isEmpty && o.lineOnly { return out }
+        if !out.isEmpty {
+            let (stem, ext) = Planning.splitExt(out)
+            return "\(stem)_line\(ext.isEmpty ? ".kml" : ext)"
+        }
+        return trackOutputName(o, [], tag: "line")
+    }
+
+    /// read_photos, for the app: photo lists (.csv) only. Photo files and folders are read
+    /// by road_to_kml.py on a computer; on iPhone, Waytrace writes the photo library's times
+    /// and places as a photo list.
+    func readPhotos(_ paths: [String]) throws -> [Photo] {
+        var photos: [Photo] = []
+        for p in paths {
+            let url = resolvePath(p)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                throw InputError("Photos: can't find \(p).")
+            }
+            guard !isDir.boolValue, p.lowercased().hasSuffix(".csv") else {
+                throw InputError("Photos: \(p) isn't a photo list (.csv). Photo files and folders are read by road_to_kml.py on a computer.")
+            }
+            let got = Tracks.readPhotoList(try Data(contentsOf: url))
+            log("  \((p as NSString).lastPathComponent): photo list, \(got.count) photo(s)")
+            photos += got
+        }
+        return photos.filter { $0.t != nil }
+    }
+
+    /// _write_line: save the line KML; returns its file name.
+    func writeLine(_ o: Options, _ read: Tracks.Read, _ photos: [Photo]) throws -> String {
+        let pts = Tracks.linePoints(read.points, read.activities)
+        if pts.count < 2 { throw fail("Not enough timed points on those dates to draw a line.") }
+        let when = o.date.map { Py.strip($0).lowercased() != "all" && !$0.isEmpty ? " \($0)" : "" } ?? ""
+        let folder = o.track!.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
+        let (text, placed, unplaced) = try Tracks.lineKML(title: "Line: track\(when)", folder: folder, pts, photos)
+        let (output, note) = Planning.uniqueOutput(lineOutputName(o)) { FileManager.default.fileExists(atPath: outputURL($0).path) }
+        if let note { log(note) }
+        try Data(text.utf8).write(to: outputURL(output), options: .atomic)
+        var n = photos.isEmpty ? "" : ", \(placed) photo(s)"
+        if unplaced > 0 { n += "; \(unplaced) photo(s) without a location were too far in time from any point to place" }
+        log("\n  Line: \(pts.count) point(s)\(n).")
+        log("  Saved: \(output)")
+        outputs.append(output)
+        lastLineOutput = output
+        return output
     }
 
     static func junctionPolys(_ net: RoadNetwork, _ res: MatchResult, _ on: Bool) throws -> [Geometry] {
@@ -182,17 +234,30 @@ extension RoadToKML {
         log("\n\(RoadToKML.rule)")
         log("  Road to KML  —  GPS track\(o.date.map { " " + $0 } ?? "")")
         log(RoadToKML.rule)
-        log("  Source: \(label)")
+        log(o.lineOnly ? "  Output: line only" : "  Source: \(label)")
 
-        let trips: [Trip]
+        var trips: [Trip]
         do {
+            let photos = try o.photos.map { try readPhotos($0) } ?? []
             var files: [(path: String, data: Data)] = []
             for p in o.track! {
                 do { files.append((p, try Data(contentsOf: resolvePath(p)))) } catch {
                     throw InputError("[Errno 2] No such file or directory: \(AliasEngine.pyRepr(p))")
                 }
             }
-            trips = try Tracks.loadTrips(files, dateSpec: o.date, travelModes: travel, log: { [unowned self] in self.log($0) })
+            let read = try Tracks.readPoints(files, dateSpec: o.date, log: { [unowned self] in self.log($0) })
+            if o.line || o.lineOnly {
+                let lineOutput = try writeLine(o, read, photos)
+                if o.lineOnly {
+                    log("\nDone. Open \(lineOutput) in Google Earth or any KML viewer.\n")
+                    return lineOutput
+                }
+            }
+            trips = Tracks.tripsFromPoints(read.points, read.activities, read.visits, travelModes: travel,
+                                           log: { [unowned self] in self.log($0) })
+            if !trips.isEmpty && !photos.isEmpty {
+                trips = Tracks.addPhotos(trips, photos, log: { [unowned self] in self.log($0) })
+            }
         } catch let e as InputError {
             throw fail(e.description)
         } catch let e as XMLParseError {

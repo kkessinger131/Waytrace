@@ -614,9 +614,9 @@ def _moving_visit_mode(speed, start, end, activities, near=timedelta(minutes=5))
     return "UNKNOWN_TRAVEL"              # mapped as 'other' (any road or path)
 
 
-def load_trips(paths, date_spec=None, travel_modes=CATEGORIES, gap_minutes=10.0,
-               max_days_without_date=31, log=print):
-    """Read files, filter by date/mode, and split into Trips."""
+def read_points(paths, date_spec=None, max_days_without_date=31, log=print):
+    """Read files and keep the dates asked for. Returns (points, activities,
+    visits), points in file order."""
     points, activities, visits = [], [], []
     for path in paths:
         pts, acts, vis, kind = read_track_file(path)
@@ -644,7 +644,19 @@ def load_trips(paths, date_spec=None, travel_modes=CATEGORIES, gap_minutes=10.0,
         points = [p for p in points if p.t is None
                   or ((first is None or local_date(p.t) >= first)
                       and (last is None or local_date(p.t) <= last))]
+    return points, activities, visits
 
+
+def load_trips(paths, date_spec=None, travel_modes=CATEGORIES, gap_minutes=10.0,
+               max_days_without_date=31, log=print):
+    """Read files, filter by date/mode, and split into Trips."""
+    points, activities, visits = read_points(paths, date_spec, max_days_without_date, log)
+    return trips_from_points(points, activities, visits, travel_modes, gap_minutes, log)
+
+
+def trips_from_points(points, activities, visits, travel_modes=CATEGORIES, gap_minutes=10.0,
+                      log=print):
+    """Split points (from read_points) into Trips of the travel modes asked for."""
     points = _assign_modes(points, activities)
     points = _drop_visits(points, visits, activities=activities, log=log)
 
@@ -717,6 +729,397 @@ def _downsample(pts, category):
 
 def trip_length_km(trip):
     return _length(trip.points) / 1000.0
+
+
+# ===========================================================================
+# Photos: extra points for the trips they were taken on, and markers on a line
+# ===========================================================================
+
+Photo = namedtuple("Photo", "name t lat lon acc alt video")
+
+PHOTO_EXTENSIONS = (".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".dng", ".webp")
+PHOTO_LIST_COLUMNS = ("name", "time", "latitude", "longitude", "accuracy_m", "altitude_m", "video")
+# A photo joins a trip only if getting to it and back on course is possible in the time
+# between the trip's points either side, at this speed (m/s), give or take PHOTO_SLACK_M
+# plus the photo's own accuracy each way.
+_PHOTO_VMAX = {"drive": 45.0, "bike": 15.0, "walk": 4.0, "other": 45.0}
+PHOTO_SLACK_M = 100.0
+
+
+def _num(v):
+    try:
+        x = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _place(lat, lon):
+    """(lat, lon) if it's a real position (not missing, out of range or 0,0)."""
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+        return None, None
+    return lat, lon
+
+
+def read_photo_list(path):
+    """A photo list CSV, as Waytrace writes it: name, time (ISO 8601 with its UTC
+    offset), latitude, longitude, accuracy_m, altitude_m, video (blank where unknown)."""
+    import csv
+    out = []
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        for row in csv.DictReader(fh):
+            r = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+            lat, lon = _place(_num(r.get("latitude")), _num(r.get("longitude")))
+            out.append(Photo(r.get("name") or "photo", parse_time(r.get("time")), lat, lon,
+                             _num(r.get("accuracy_m")), _num(r.get("altitude_m")),
+                             r.get("video", "").lower() in ("1", "yes", "true", "y")))
+    return out
+
+
+def _ratio(v):
+    try:
+        return float(v.num) / float(v.den) if hasattr(v, "num") else float(v)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _exif_dms(tags, key, ref_key):
+    tag = tags.get(key)
+    if tag is None:
+        return None
+    parts = [_ratio(x) for x in getattr(tag, "values", [])[:3]]
+    if len(parts) < 3 or any(x is None for x in parts):
+        return None
+    v = parts[0] + parts[1] / 60 + parts[2] / 3600
+    ref = str(tags.get(ref_key, "")).strip().upper()
+    return -v if ref in ("S", "W") else v
+
+
+def read_photo_file(path, exifread):
+    """One photo's Photo from its EXIF. The time is the moment it was taken with its
+    UTC offset (OffsetTimeOriginal), else the GPS clock (UTC); a time with no zone
+    at all is left out (t None) rather than guessed."""
+    with open(path, "rb") as fh:
+        tags = exifread.process_file(fh, details=False)
+    name = os.path.splitext(os.path.basename(path))[0]
+    t = None
+    when = str(tags.get("EXIF DateTimeOriginal") or tags.get("Image DateTime") or "").strip()
+    offset = str(tags.get("EXIF OffsetTimeOriginal") or tags.get("EXIF OffsetTime") or "").strip()
+    m = re.match(r"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})", when)
+    if m and re.fullmatch(r"[+-]\d{2}:\d{2}", offset):
+        sub = re.sub(r"\D", "", str(tags.get("EXIF SubSecTimeOriginal") or ""))[:6]
+        t = parse_time(f"{m[1]}-{m[2]}-{m[3]}T{m[4]}:{m[5]}:{m[6]}{'.' + sub if sub else ''}{offset}")
+    if t is None:
+        d = re.match(r"(\d{4}):(\d{2}):(\d{2})", str(tags.get("GPS GPSDate") or ""))
+        hms = [_ratio(x) for x in getattr(tags.get("GPS GPSTimeStamp"), "values", [])[:3]]
+        if d and len(hms) == 3 and None not in hms:
+            t = datetime(int(d[1]), int(d[2]), int(d[3]), tzinfo=timezone.utc) + timedelta(
+                hours=hms[0], minutes=hms[1], seconds=hms[2])
+    lat, lon = _place(_exif_dms(tags, "GPS GPSLatitude", "GPS GPSLatitudeRef"),
+                      _exif_dms(tags, "GPS GPSLongitude", "GPS GPSLongitudeRef"))
+    acc_tag = tags.get("GPS GPSHPositioningError") or tags.get("GPS Tag 0x001F")
+    acc = _ratio(getattr(acc_tag, "values", [None])[0])
+    alt = _ratio(getattr(tags.get("GPS GPSAltitude"), "values", [None])[0])
+    if alt is not None and str(tags.get("GPS GPSAltitudeRef", "0")).strip() in ("1", "Below Sea Level"):
+        alt = -alt
+    return Photo(name, t, lat, lon, acc, alt, False)
+
+
+def read_photos(paths, log=print):
+    """Photos from folders (searched with their subfolders), photo files and photo
+    list CSVs. Folders and photo files need the exifread package."""
+    photos, files = [], []
+    for path in paths:
+        if os.path.isdir(path):
+            for root, dirs, names in os.walk(path):
+                dirs.sort()
+                files += [os.path.join(root, n) for n in sorted(names)
+                          if n.lower().endswith(PHOTO_EXTENSIONS) and not n.startswith("._")]
+        elif path.lower().endswith(".csv"):
+            got = read_photo_list(path)
+            log(f"  {os.path.basename(path)}: photo list, {len(got)} photo(s)")
+            photos += got
+        elif os.path.isfile(path):
+            files.append(path)
+        else:
+            raise ValueError(f"Photos: can't find {path}.")
+    if files:
+        try:
+            import exifread
+        except ImportError:
+            raise ValueError("Reading photos needs the exifread package: pip install exifread")
+        got, unreadable = [], 0
+        for i, f in enumerate(files, 1):
+            try:
+                got.append(read_photo_file(f, exifread))
+            except Exception:
+                unreadable += 1
+            if i % 1000 == 0:
+                log(f"  Read {i} of {len(files)} photo files...")
+        no_time = sum(1 for p in got if p.t is None)
+        no_place = sum(1 for p in got if p.t is not None and p.lat is None)
+        log(f"  Photos: {len(files)} file(s) read" + "".join(
+            f"; {n} {what}" for n, what in ((no_time, "without a time and time zone (left out)"),
+                                           (no_place, "without a location"),
+                                           (unreadable, "couldn't be read")) if n))
+        photos += got
+    return [p for p in photos if p.t is not None]
+
+
+def add_photos(trips, photos, log=print):
+    """Each photo with a location, taken during a trip, becomes one more point of
+    that trip at its time, if it fits: getting there from the trip's point before
+    and on to the point after must be possible in the time between them. Photos
+    taken while you were stopped (between trips) or outside the dates aren't used.
+    Returns the trips, with the photo points added."""
+    located = sorted((p for p in photos if p.t is not None and p.lat is not None), key=lambda p: p.t)
+    if not located:
+        return trips
+    taken = [p.t for p in located]
+    done = set()
+    used = misfit = 0
+    out = []
+    for trip in trips:
+        pts = trip.points
+        if len(pts) < 2 or any(p.t is None for p in pts):
+            out.append(trip)
+            continue
+        times = [p.t for p in pts]
+        lo, hi = bisect.bisect_left(taken, times[0]), bisect.bisect_right(taken, times[-1])
+        extra = []
+        vmax = _PHOTO_VMAX.get(trip.category, 45.0)
+        for k in range(lo, hi):
+            if k in done:
+                continue
+            done.add(k)
+            ph = located[k]
+            i = bisect.bisect_right(times, ph.t)
+            before, after = pts[i - 1] if i > 0 else None, pts[i] if i < len(pts) else None
+            slack = PHOTO_SLACK_M + (ph.acc or 0.0)
+            reach = 0.0
+            for q in (before, after):
+                if q is not None:
+                    reach += haversine(q.lat, q.lon, ph.lat, ph.lon)
+            ends = [q.t for q in (before, after) if q is not None]
+            span = abs((max(ends) - min(ends)).total_seconds()) if len(ends) == 2 else 0.0
+            if reach <= vmax * span + slack * len(ends):
+                extra.append(TrackPoint(ph.t, ph.lat, ph.lon, ph.acc, None, "photo"))
+                used += 1
+            else:
+                misfit += 1
+        if extra:
+            merged = sorted([(p.t, 0, n, p) for n, p in enumerate(pts)] +
+                            [(p.t, 1, n, p) for n, p in enumerate(extra)])
+            trip = Trip(trip.category, [m[3] for m in merged])
+        out.append(trip)
+    rest = len(located) - used - misfit
+    parts = [f"{used} added to the trips they were taken on"]
+    if rest:
+        parts.append(f"{rest} taken while stopped or outside these trips")
+    if misfit:
+        parts.append(f"{misfit} too far from where the trip went at the time (left out)")
+    log(f"  Photos with a location: {'; '.join(parts)}.")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The line: every point in time order, with photos, like a Waytrace recording's KML
+# ---------------------------------------------------------------------------
+
+LINE_BREAK_SECONDS = 30 * 60   # a gap this long that also moved this far breaks the line
+LINE_BREAK_M = 1000.0
+PHOTO_MAX_GAP = 10 * 60        # a photo without a location needs a point this close in time
+LEAVE_TIME = 60                # after a wait, about how long before the next point you set off
+
+
+def line_points(points, activities=()):
+    """The points for a line, in time order: untimed points and stray jumps out,
+    each with its travel mode where the file gives one."""
+    pts = sorted((p for p in _assign_modes(points, activities) if p.t is not None), key=lambda p: p.t)
+    return _drop_spikes(pts)
+
+
+def line_pieces(pts):
+    """Indexes where each piece of the line starts: a new piece after a gap that
+    was both long and far (the phone was off, or a flight)."""
+    starts = [0]
+    for i in range(1, len(pts)):
+        a, b = pts[i - 1], pts[i]
+        if ((b.t - a.t).total_seconds() > LINE_BREAK_SECONDS
+                and haversine(a.lat, a.lon, b.lat, b.lon) > LINE_BREAK_M):
+            starts.append(i)
+    return starts
+
+
+def place_photo(t, pts, piece_of):
+    """Where the line puts you at time t (port of Waytrace's PhotoPlacer.position):
+    between two points of one piece, spread over the gap if you were moving, else
+    at the earlier point until about a minute before the later one; otherwise the
+    nearest point within PHOTO_MAX_GAP. Returns (lat, lon) or None."""
+    if not pts:
+        return None
+    i = bisect.bisect_left([p.t for p in pts], t)
+    a = pts[i - 1] if i > 0 else None
+    b = pts[i] if i < len(pts) else None
+    if a is not None and b is not None and piece_of[i - 1] == piece_of[i]:
+        span = (b.t - a.t).total_seconds()
+        moved = haversine(a.lat, a.lon, b.lat, b.lon)
+        if span <= 2 * LEAVE_TIME or moved / span > 0.5:
+            f = (t - a.t).total_seconds() / span if span > 0 else 0.0
+        else:
+            left = b.t - timedelta(seconds=LEAVE_TIME)
+            f = 0.0 if t <= left else (t - left).total_seconds() / LEAVE_TIME
+        f = min(1.0, max(0.0, f))
+        return a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f
+    near = min((q for q in (a, b) if q is not None), key=lambda q: abs((q.t - t).total_seconds()))
+    if abs((near.t - t).total_seconds()) <= PHOTO_MAX_GAP:
+        return near.lat, near.lon
+    return None
+
+
+def _xml(s):
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def _utc(t):
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_local(t):
+    return local_time(t).isoformat(timespec="seconds")
+
+
+_LINE_STYLES = [
+    '<Style id="track"><LineStyle><color>ff0000ff</color><width>4</width></LineStyle></Style>',
+    '<Style id="fix"><IconStyle><scale>0.6</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0</scale></LabelStyle></Style>',
+]
+_PHOTO_STYLES = [
+    '<Style id="wtPhoto"><IconStyle><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle></Style>',
+    '<Style id="wtPhotoByTime"><IconStyle><color>ff00ccff</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/camera.png</href></Icon></IconStyle></Style>',
+    '<Style id="wtVideo"><IconStyle><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/movies.png</href></Icon></IconStyle></Style>',
+    '<Style id="wtVideoByTime"><IconStyle><color>ff00ccff</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/movies.png</href></Icon></IconStyle></Style>',
+]
+
+
+def line_kml(title, folder, pts, photos=()):
+    """KML text in the layout of a Waytrace recording's KML: a red line (broken at
+    long, far gaps) through every point and photo in time order, then a folder of
+    the points and photos. A photo is placed at its own location, or by its time
+    on the line if it has none (yellow icon). Photos on other days than the
+    points', or without a location and far in time from any point, are left out.
+    Returns (text, photos placed, photos without a place)."""
+    if not pts:
+        raise ValueError("No points to draw.")
+    starts = set(line_pieces(pts))
+    piece_of, n = [], -1
+    for i in range(len(pts)):
+        n += i in starts
+        piece_of.append(n)
+    days = (local_date(pts[0].t), local_date(pts[-1].t))
+    multi_day = days[0] != days[1]
+
+    def clock(t):
+        return local_time(t).strftime("%Y-%m-%d %H:%M:%S" if multi_day else "%H:%M:%S")
+
+    # A photo stamped only in UTC (from the GPS clock) shows in the local time of the
+    # point nearest to it, like the points themselves.
+    ptimes = [p.t for p in pts]
+
+    def localized(ph):
+        if ph.t.utcoffset() != timedelta(0):
+            return ph
+        i = bisect.bisect_left(ptimes, ph.t)
+        near = min((pts[j] for j in (i - 1, i) if 0 <= j < len(pts)), key=lambda q: abs(q.t - ph.t))
+        if near.t.utcoffset() not in (None, timedelta(0)) and abs(near.t - ph.t) <= timedelta(hours=12):
+            return ph._replace(t=ph.t.astimezone(near.t.tzinfo))
+        return ph
+
+    markers, unplaced = [], 0
+    for ph in sorted((localized(p) for p in photos if p.t is not None), key=lambda p: p.t):
+        if not days[0] <= local_date(ph.t) <= days[1]:
+            continue
+        if ph.lat is not None:
+            markers.append((ph, ph.lat, ph.lon, "photo"))
+            continue
+        spot = place_photo(ph.t, pts, piece_of)
+        if spot:
+            markers.append((ph, spot[0], spot[1], "line"))
+        else:
+            unplaced += 1
+
+    # The line: points and photo vertices in time order; a photo joins the piece of
+    # the point before it (or after it, at the start).
+    times = [p.t for p in pts]
+    verts = [(p.t, 0, k, p.lat, p.lon, piece_of[k]) for k, p in enumerate(pts)]
+    for k, (ph, lat, lon, _) in enumerate(markers):
+        i = bisect.bisect_right(times, ph.t)
+        verts.append((ph.t, 1, k, lat, lon, piece_of[max(0, i - 1)]))
+    verts.sort(key=lambda v: (v[0], v[1], v[2]))
+    lines = defaultdict(list)
+    for v in verts:
+        lines[v[5]].append(f"{v[4]:.7f},{v[3]:.7f}")
+
+    x = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2">',
+         "<Document>", f"<name>{_xml(title)}</name>"] + _LINE_STYLES + (_PHOTO_STYLES if markers else [])
+    x += ["<Folder>", f"<name>{_xml(folder)}</name>"]
+    drawn = [lines[k] for k in sorted(lines) if len(lines[k]) >= 2]
+    if drawn:
+        x += ["<Placemark>", "<name>Track</name>",
+              f"<TimeSpan><begin>{_utc(pts[0].t)}</begin><end>{_utc(pts[-1].t)}</end></TimeSpan>",
+              "<styleUrl>#track</styleUrl>", "<MultiGeometry>"]
+        for coords in drawn:
+            x += ["<LineString><tessellate>1</tessellate><coordinates>", " ".join(coords),
+                  "</coordinates></LineString>"]
+        x += ["</MultiGeometry>", "</Placemark>"]
+
+    items = []
+    for k, p in enumerate(pts):
+        data = [("time_local", _iso_local(p.t)), ("time_utc", _utc(p.t)),
+                ("latitude", f"{p.lat:.7f}"), ("longitude", f"{p.lon:.7f}")]
+        if p.acc is not None:
+            data.append(("horizontal_accuracy_m", f"{p.acc:.1f}"))
+        if p.mode:
+            data.append(("activity", str(p.mode)))
+        s = (f"<Placemark><name>{clock(p.t)}</name><TimeStamp><when>{_utc(p.t)}</when></TimeStamp>"
+             "<styleUrl>#fix</styleUrl><ExtendedData>"
+             + "".join(f'<Data name="{a}"><value>{_xml(b)}</value></Data>' for a, b in data)
+             + f"</ExtendedData><Point><coordinates>{p.lon:.7f},{p.lat:.7f}</coordinates></Point></Placemark>")
+        items.append((p.t, 0, k, s))
+    for k, (ph, lat, lon, source) in enumerate(markers):
+        i = bisect.bisect_right(times, ph.t)
+        before, after = (pts[i - 1] if i > 0 else None), (pts[i] if i < len(pts) else None)
+        kind = "video" if ph.video else "photo"
+        how = (f"location from the {kind}" if source == "photo"
+               else f"no location in the {kind}, so placed on the line by time")
+        desc = f"Taken {clock(ph.t)}, {how}."
+        if before and after:
+            desc += f" Between the points at {clock(before.t)} and {clock(after.t)}."
+        elif before:
+            desc += f" After the last point ({clock(before.t)})."
+        elif after:
+            desc += f" Before the first point ({clock(after.t)})."
+        data = [("file_name", ph.name), ("time_local", _iso_local(ph.t)), ("time_utc", _utc(ph.t)),
+                ("location_source", source), ("latitude", f"{lat:.7f}"), ("longitude", f"{lon:.7f}")]
+        if ph.alt is not None:
+            data.append(("altitude_m", f"{ph.alt:.1f}"))
+        if before:
+            data.append(("point_before_time", _iso_local(before.t)))
+        if after:
+            data.append(("point_after_time", _iso_local(after.t)))
+        style = "wt" + ("Video" if ph.video else "Photo") + ("" if source == "photo" else "ByTime")
+        s = (f"<Placemark><name>{_xml(ph.name)}</name><description>{_xml(desc)}</description>"
+             f"<TimeStamp><when>{_utc(ph.t)}</when></TimeStamp><styleUrl>#{style}</styleUrl><ExtendedData>"
+             + "".join(f'<Data name="{a}"><value>{_xml(b)}</value></Data>' for a, b in data)
+             + f"</ExtendedData><Point><coordinates>{lon:.7f},{lat:.7f}</coordinates></Point></Placemark>")
+        items.append((ph.t, 1, k, s))
+    items.sort(key=lambda it: (it[0], it[1], it[2]))
+    n_ph = len(markers)
+    x += ["<Folder>", f"<name>Points and photos ({n_ph} photo{'' if n_ph == 1 else 's'})</name>"
+          if n_ph else "<name>Points</name>"]
+    x += [it[3] for it in items]
+    x += ["</Folder>", "</Folder>", "</Document>", "</kml>"]
+    return "\n".join(x) + "\n", n_ph, unplaced
 
 
 CELL_DEG = 0.005                      # ~550 m north-south, ~430-500 m east-west in the US

@@ -215,6 +215,13 @@ extension Tracks {
     /// load_trips: read files, filter by date and mode, and split into trips.
     static func loadTrips(_ files: [(path: String, data: Data)], dateSpec: String?, travelModes: [String] = TrackRules.categories,
                           gapMinutes: Double = 10, maxDaysWithoutDate: Int = 31, log: (String) -> Void) throws -> [Trip] {
+        let r = try readPoints(files, dateSpec: dateSpec, maxDaysWithoutDate: maxDaysWithoutDate, log: log)
+        return tripsFromPoints(r.points, r.activities, r.visits, travelModes: travelModes, gapMinutes: gapMinutes, log: log)
+    }
+
+    /// read_points: read files and keep the dates asked for (points in file order).
+    static func readPoints(_ files: [(path: String, data: Data)], dateSpec: String?, maxDaysWithoutDate: Int = 31,
+                           log: (String) -> Void) throws -> Read {
         var points: [TrackPoint] = [], activities: [Activity] = [], visits: [Visit] = []
         for f in files {
             let (r, kind) = try readTrackFile(f.data, path: f.path)
@@ -244,7 +251,14 @@ extension Tracks {
                 return (rng.first.map { d >= $0 } ?? true) && (rng.last.map { d <= $0 } ?? true)
             }
         }
-        points = assignModes(points, activities)
+        return Read(points: points, activities: activities, visits: visits)
+    }
+
+    /// trips_from_points: split points (from readPoints) into trips of the travel modes asked for.
+    static func tripsFromPoints(_ points: [TrackPoint], _ activities: [Activity], _ visits: [Visit],
+                                travelModes: [String] = TrackRules.categories, gapMinutes: Double = 10,
+                                log: (String) -> Void) -> [Trip] {
+        var points = assignModes(points, activities)
         points = dropVisits(points, visits, activities: activities, log: log)
 
         let wanted = Set(travelModes)

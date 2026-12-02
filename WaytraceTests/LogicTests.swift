@@ -403,6 +403,46 @@ final class TurnDetectorTests: XCTestCase {
     }
 }
 
+final class PhotoListTests: XCTestCase {
+    func testPathsForDates() {
+        for (spec, path) in [("2026-10-30", "Inputs/photos_2026-10-30.csv"), ("2026-10", "Inputs/photos_2026-10.csv"),
+                             ("2026-10-01..2026-10-31", "Inputs/photos_2026-10-01_to_2026-10-31.csv"),
+                             ("all", "Inputs/photos_all.csv")] {
+            XCTAssertEqual(PhotoList.argPath(spec), path)
+            XCTAssertEqual(PhotoList.dateSpec(of: path), spec)
+        }
+        XCTAssertNil(PhotoList.dateSpec(of: "Inputs/Timeline.json"))
+        XCTAssertNil(PhotoList.dateSpec(of: "/Users/me/photos_2026.csv"), "only the lists Waytrace writes")
+    }
+
+    func testWindowHasADayToSpare() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: -4 * 3600)!
+        let day = cal.date(from: DateComponents(year: 2026, month: 10, day: 30))!
+        let w = PhotoList.window("2026-10-30", calendar: cal)
+        XCTAssertEqual(w.lowerBound, day.addingTimeInterval(-86400))
+        XCTAssertEqual(w.upperBound, day.addingTimeInterval(2 * 86400))
+        let m = PhotoList.window("2026-10-01..2026-10-31", calendar: cal)
+        XCTAssertEqual(m.upperBound, cal.date(from: DateComponents(year: 2026, month: 11, day: 2))!)
+        XCTAssertEqual(PhotoList.window("all", calendar: cal), Date.distantPast...Date.distantFuture)
+    }
+
+    func testCSV() {
+        let t = Date(timeIntervalSince1970: 1_793_365_320)          // 2026-10-30 13:02:00 UTC
+        var a = PhotoInfo(id: "1", fileName: "IMG_1234.HEIC", taken: t, latitude: 38.9312345, longitude: -77.0612345)
+        a.accuracy = 4.7
+        a.altitude = 31.25
+        let b = PhotoInfo(id: "2", fileName: "IMG_1235, copy.MOV", taken: t.addingTimeInterval(60), latitude: nil,
+                          longitude: nil, isVideo: true)
+        XCTAssertEqual(PhotoList.csv([a, b]).components(separatedBy: "\n"), [
+            "name,time,latitude,longitude,accuracy_m,altitude_m,video",
+            "IMG_1234,2026-10-30T13:02:00.000Z,38.9312345,-77.0612345,4.7,31.2,0",
+            "\"IMG_1235, copy\",2026-10-30T13:03:00.000Z,,,,,1",
+            "",
+        ])
+    }
+}
+
 final class CleanupTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private func rec(_ name: String, daysAgo: Double, kml: Bool = true) -> Cleanup.Local {

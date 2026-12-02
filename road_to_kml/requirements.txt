@@ -8,3 +8,4 @@ numpy
 geopandas
 pyogrio
 pytest
+exifread

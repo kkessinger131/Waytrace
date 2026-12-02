@@ -8,6 +8,9 @@ struct PhotoInfo: Equatable, Sendable {
     var latitude: Double?
     var longitude: Double?
     var isVideo = false
+    /// How far off the location may be (m), and the height above sea level (m), when known.
+    var accuracy: Double? = nil
+    var altitude: Double? = nil
 }
 
 /// Where a photo goes on the map.

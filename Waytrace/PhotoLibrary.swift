@@ -40,9 +40,12 @@ enum PhotoLibrary {
                   let taken = asset.creationDate else { return }
             let name = PHAssetResource.assetResources(for: asset).first?.originalFilename
                 ?? (asset.mediaType == .video ? "Video" : "Photo")
-            let loc = asset.location?.coordinate
+            let place = asset.location
+            let loc = place?.coordinate
             out.append(PhotoInfo(id: asset.localIdentifier, fileName: name, taken: taken,
-                                 latitude: loc?.latitude, longitude: loc?.longitude, isVideo: asset.mediaType == .video))
+                                 latitude: loc?.latitude, longitude: loc?.longitude, isVideo: asset.mediaType == .video,
+                                 accuracy: place.flatMap { $0.horizontalAccuracy > 0 ? $0.horizontalAccuracy : nil },
+                                 altitude: place.flatMap { $0.verticalAccuracy > 0 ? $0.altitude : nil }))
         }
         return out
     }

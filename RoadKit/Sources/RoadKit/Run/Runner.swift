@@ -20,6 +20,7 @@ extension RoadToKML {
         lastSurface = nil
         lastPins = []
         lastTrips = []
+        lastLineOutput = nil
         log.resetLastError()
         do {
             let out = try main(argv)
@@ -100,11 +101,12 @@ extension RoadToKML {
         "road": "--road", "state": "--state", "county": "--county", "city": "--city", "source": "--source",
         "output": "--output", "notes": "--notes", "lanes": "--lanes", "leftwidth": "--leftwidth",
         "rightwidth": "--rightwidth", "from": "--from", "to": "--to", "track": "--track", "date": "--date",
-        "travel_modes": "--travel-modes",
+        "travel_modes": "--travel-modes", "photos": "--photos",
     ]
     static let batchFlagColumns: [String: (String, String?)] = [
         "strip_inner": ("--strip-inner", nil), "wait": ("--wait", nil), "ramps": ("--ramps", nil),
         "junctions": ("--junctions", "--no-junctions"), "outlines": ("--outlines", "--no-outlines"),
+        "line": ("--line", nil), "line_only": ("--line-only", nil),
     ]
     static let trueWords: Set<String> = ["1", "y", "yes", "true", "x", "on"]
     static let falseWords: Set<String> = ["0", "n", "no", "false", "off"]
@@ -120,7 +122,7 @@ extension RoadToKML {
                     tokens.append(flag)
                     let parts = value.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
                     tokens += parts.map { Py.strip(String($0)) }
-                } else if col == "track" {
+                } else if col == "track" || col == "photos" {
                     tokens += [flag] + value.split(separator: ";").map { Py.strip(String($0)) }.filter { !$0.isEmpty }
                 } else {
                     tokens += [flag, value]

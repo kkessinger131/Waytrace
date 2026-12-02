@@ -66,6 +66,7 @@
 				Logic/BackgroundPacer.swift,
 				Logic/Cleanup.swift,
 				Logic/DailyPlan.swift,
+				Logic/PhotoList.swift,
 				Logic/PhotoPath.swift,
 				Logic/PhotoPlacer.swift,
 				Logic/RecordingLog.swift,

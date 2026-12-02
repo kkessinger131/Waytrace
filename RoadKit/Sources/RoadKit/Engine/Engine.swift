@@ -114,6 +114,8 @@ public final class RoadToKML: @unchecked Sendable {
     public internal(set) var lastPins: [RoundJunction] = []
     /// Every KML written during the current run (a batch writes several).
     public internal(set) var outputs: [String] = []
+    /// The last line KML written (--line, --line-only), for the app's map.
+    public internal(set) var lastLineOutput: String?
     /// The trips read by the last --track run (for the app's map).
     public internal(set) var lastTrips: [Trip] = []
 

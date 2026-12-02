@@ -135,6 +135,7 @@ final class DailyRoads: ObservableObject {
         form.dateKind = .day
         form.day = Self.date(day)
         form.shape.output = name
+        form.line = false        // the recording's own KML is already its line
         if form.modes.isEmpty { form.drive = true; form.walk = true; form.bike = true; form.other = true }
         let (argv, problems) = form.build()
         guard problems.isEmpty else {
@@ -145,10 +146,14 @@ final class DailyRoads: ObservableObject {
         }
         let label = "Daily roads: " + dayPoints[0].time.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
         runningID = entry.id
-        let started = jobs.run(argv, label: label, automatic: true) { job in
-            DailyRoads.shared.finished(entry, recording: recording, name: name, job: job, input: input)
+        Task {
+            // Photos taken that day add points to the trips they were taken on (--photos).
+            _ = await jobs.preparePhotoLists(argv: argv, ask: false)
+            let started = jobs.run(argv, label: label, automatic: true) { job in
+                DailyRoads.shared.finished(entry, recording: recording, name: name, job: job, input: input)
+            }
+            if started == nil { DailyRoads.shared.runningID = nil }
         }
-        if started == nil { runningID = nil }
     }
 
     private func finished(_ entry: DailyPlan.Entry, recording: String, name: String, job: RoadJob, input: URL) {

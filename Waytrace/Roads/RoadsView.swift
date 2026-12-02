@@ -156,7 +156,13 @@ struct RoadsView: View {
                     }
                 }
             }
-            Button(action: run) {
+            if forms.mode == .track {
+                Button { run(lineOnly: true) } label: {
+                    Label("Line only", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                }
+                .disabled(jobs.isRunning)
+            }
+            Button { run() } label: {
                 HStack {
                     Spacer()
                     Text(jobs.isRunning ? "Running…" : forms.mode == .batch ? "Run batch" : "Run")
@@ -201,14 +207,15 @@ struct RoadsView: View {
         setMessage(forms.addToBatch(forms.mode), ok: true)
     }
 
-    private func run() {
+    private func run(lineOnly: Bool = false) {
         guard !jobs.isRunning else { setMessage("A run is already in progress."); return }
         let m = forms.mode
         guard var argv = check(m) else { return }
+        if lineOnly { argv = argv.filter { $0 != "--line" } + ["--line-only"] }
         let label: String
         switch m {
         case .road: label = "Road: \(forms.road.road)"
-        case .track: label = "GPS history"
+        case .track: label = lineOnly ? "GPS history line" : "GPS history"
         case .xml: label = "OSM way"
         case .batch:
             let url = jobs.inputsDirectory.appendingPathComponent("batch.csv")
@@ -220,7 +227,13 @@ struct RoadsView: View {
             label = "Batch of \(forms.batch.count)"
         }
         clearMessage()
-        if jobs.run(argv, label: label) != nil { showRun = true }
+        let rows = m == .batch ? forms.batch : []
+        Task {
+            // The photo lists the run reads (--photos) come from the library, for its dates.
+            let note = await jobs.preparePhotoLists(argv: argv, rows: rows, ask: true)
+            if jobs.run(argv, label: label) != nil { showRun = true }
+            if let note { setMessage(note) }
+        }
     }
 
     private func saveCSVFile() -> URL? {
@@ -506,6 +519,14 @@ struct TrackSections: View {
         .task(id: recorder.libraryRevision) { sessions = TrackStore.shared.sessions() }
 
         Section {
+            Toggle("Use my photos", isOn: $form.photos)
+        } header: {
+            Text("Photos")
+        } footer: {
+            Text("Photos and videos from your library taken on these dates. A photo taken during a trip adds a point to it, so the roads between sparse Timeline points are found more reliably. Photos also go on the line, below.")
+        }
+
+        Section {
             Picker("Dates", selection: $form.dateKind) {
                 ForEach(DateKind.allCases) { Text($0.title).tag($0) }
             }
@@ -545,6 +566,14 @@ struct TrackSections: View {
             Text("Surface")
         } footer: {
             Text("Ramps you actually used are followed automatically.")
+        }
+
+        Section {
+            Toggle("Also save the line", isOn: $form.line)
+        } header: {
+            Text("Line")
+        } footer: {
+            Text("Every point in time order, with your photos, like a recording's KML: track_…_line.kml. Line only makes just this file, with no map downloads.")
         }
 
         ShapeSection(shape: $form.shape, bad: bad)

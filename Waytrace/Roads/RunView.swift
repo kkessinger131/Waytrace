@@ -8,6 +8,7 @@ final class SurfaceShape: Identifiable {
     let id = UUID()
     let name: String
     let polygons: [MKPolygon]
+    let lines: [MKPolyline]
     let pins: [MapSurface.Pin]
     let rect: MKMapRect?
     let description: String
@@ -15,12 +16,13 @@ final class SurfaceShape: Identifiable {
     init(_ s: MapSurface, name: String) {
         self.name = name
         polygons = s.mkPolygons
+        lines = s.mkLines
         pins = s.pins
         rect = s.rect
         description = s.description
     }
 
-    var isEmpty: Bool { polygons.isEmpty && pins.isEmpty }
+    var isEmpty: Bool { polygons.isEmpty && pins.isEmpty && lines.isEmpty }
 
     static func fit(_ shapes: [SurfaceShape]) -> MapCameraPosition? {
         var r: MKMapRect?
@@ -31,7 +33,8 @@ final class SurfaceShape: Identifiable {
     }
 }
 
-/// Road surfaces on a map: yellow fill, dark edge, red pins for junctions left round.
+/// Road surfaces on a map: yellow fill, dark edge, red pins for junctions left round; line
+/// files as a red line with their photos (blue, or yellow when placed by time).
 struct SurfaceMap: View {
     let shapes: [SurfaceShape]
     @Binding var position: MapCameraPosition
@@ -52,10 +55,15 @@ struct SurfaceMap: View {
                         .foregroundStyle(Color.roadMarking.opacity(0.72))
                         .stroke(Color.black.opacity(0.85), lineWidth: 1.2)
                 }
+                ForEach(s.lines.indices, id: \.self) { k in
+                    MapPolyline(s.lines[k])
+                        .stroke(Color.red, lineWidth: 3)
+                }
             }
             ForEach(pins) { p in
-                Marker(p.pin.title, systemImage: "exclamationmark", coordinate: p.pin.coordinate)
-                    .tint(.red)
+                Marker(p.pin.title, systemImage: p.pin.kind == .junction ? "exclamationmark" : "camera.fill",
+                       coordinate: p.pin.coordinate)
+                    .tint(p.pin.kind == .junction ? Color.red : p.pin.kind == .photo ? Color.blue : Color.yellow)
                     .tag(p.id)
             }
             UserAnnotation()
