@@ -1369,7 +1369,7 @@ class PhotoTests(TempDirTest):
         self.assertEqual(len(trip.points), 2)
         self.assertIn("0 added to the trips they were taken on", log[0])
         self.assertIn("1 taken while stopped or outside these trips", log[0])
-        self.assertIn("1 too far from where the trip went at the time", log[0])
+        self.assertIn("1 off the trip's path at the time (left out)", log[0])
 
     def timeline(self, gap_hours=0):
         """A Timeline drive 09:00-09:20 along Cathedral then up Connecticut."""
@@ -1409,13 +1409,15 @@ class PhotoTests(TempDirTest):
         names = re.findall(r"<Placemark><name>(.*?)</name>", text)        # points and photos
         self.assertEqual(coords[names.index("IMG_10")], f"{lon:.7f},{lat:.7f}", "vertices in time order")
         self.assertIn("<name>Points and photos (2 photos)</name>", text)
+        # Timeline's times are whole minutes, so the photo goes where it fits on the way,
+        # not after the 09:02 point it was already behind
         self.assertIn("<name>IMG_10</name><description>Taken 09:02:30, location from the photo. "
-                      "Between the points at 09:02:00 and 09:03:00.</description>", text)
+                      "Between the points at 09:01:00 and 09:02:00.</description>", text)
         self.assertIn("Taken 09:06:30, no location in the photo, so placed on the line by time.", text)
         self.assertIn("#wtPhotoByTime", text)
         self.assertNotIn("IMG_12", text)
         self.assertNotIn("IMG_13", text)
-        self.assertEqual(names[names.index("IMG_10") - 1], "09:02:00", "time order")
+        self.assertEqual(names[names.index("IMG_10") - 1], "09:01:00", "the folder follows the line")
 
     def test_line_breaks_at_long_far_gaps(self):
         tl, n = self.timeline(gap_hours=2)
@@ -1439,6 +1441,28 @@ class PhotoTests(TempDirTest):
         code, out, path = run_main(args)
         self.assertIn("Saved: track_2026-10-30_line_2.kml", out, "never replaced")
 
+    def test_minute_times_place_photos_where_they_fit(self):
+        """Points stamped to the minute (Timeline) let a photo move a gap either way to
+        where it fits; exact times (a recording) keep it in its place in time."""
+        def pts(seconds):
+            return [rt.TrackPoint(T_DAY + timedelta(minutes=m, seconds=seconds), *ll(0, c), None, None, "x")
+                    for m, c in enumerate((0, 1, 2, 3))]
+        photo = rt.Photo("IMG_1", T_DAY + timedelta(minutes=2, seconds=20), *ll(0, 1.5), None, None, False)
+        self.assertEqual(rt.photo_slot(pts(0), photo), 2, "between the 09:01 and 09:02 points, where it is")
+        self.assertEqual(rt.photo_slot(pts(7), photo), 3, "exact times: after 09:02:07, as taken")
+        self.assertEqual(rt.time_slack(pts(0)[0]), 60.0)
+        self.assertEqual(rt.time_slack(pts(7)[0]), 0.0)
+        # for the roads: with minute times the photo is used, in its place; with exact
+        # times it would double back behind the 09:02:07 point by 100 m, so it isn't
+        quiet = dict(log=lambda *a: None)
+        (t,) = rt.add_photos([rt.Trip("drive", pts(0))], [photo], **quiet)
+        self.assertEqual([p.seg for p in t.points], ["x", "x", "photo", "x", "x"])
+        far = photo._replace(lat=ll(0, 0.5)[0], lon=ll(0, 0.5)[1])           # 300 m behind
+        log = []
+        (t,) = rt.add_photos([rt.Trip("drive", pts(7))], [far], log=log.append)
+        self.assertEqual(len(t.points), 4)
+        self.assertIn("1 off the trip's path", log[0])
+
     def test_options_go_with_track(self):
         self.assertEqual(run_main(["--road", "x", "--state", "DC", "--line"])[0], 2)
         self.assertEqual(run_main(["--road", "x", "--state", "DC", "--photos", "p.csv"])[0], 2)
@@ -1447,6 +1471,104 @@ class PhotoTests(TempDirTest):
         self.assertIn("Photos: can't find missing_folder", out)
         self.assertEqual(rk._batch_row_args({"photos": "a; b", "line": "yes", "line_only": "no"}),
                          ["--photos", "a", "b", "--line"])
+
+
+WAYTRACE_HEADER = ("segment,time_utc,unix_time,latitude,longitude,horizontal_accuracy_m,altitude_m,"
+                   "vertical_accuracy_m,speed_mps,speed_accuracy_mps,course_deg,course_accuracy_deg,activity")
+
+
+def write_recording(path, points, start=T_DAY):
+    """A Waytrace recording CSV: points are (seconds after start, lat, lon[, accuracy[, activity]])."""
+    with open(path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(WAYTRACE_HEADER + "\n")
+        for p in points:
+            secs, lat, lon = p[:3]
+            acc = p[3] if len(p) > 3 else 5.0
+            act = p[4] if len(p) > 4 else "automotive"
+            t = start + timedelta(seconds=secs)
+            fh.write(f"0,{t.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%S.000Z},{t.timestamp():.3f},{lat:.7f},{lon:.7f},"
+                     f"{acc},,,,,,,{act}\n")
+    return path
+
+
+def drive_along(cells, start_s, step_m=20.0, secs_per_point=2):
+    """Dense recording points along grid cells, one every step_m."""
+    return [(start_s + secs_per_point * i, lat, lon) for i, (lat, lon) in enumerate(walk_points(cells, step_m))]
+
+
+class RecordingTests(TempDirTest):
+    def test_reading_a_recording(self):
+        write_recording("2026-10-30_09-00-00.csv", [
+            (0, *ll(0, 0)), (10, *ll(0, 0.2), 5.0, "stationary"), (20, *ll(0, 0.4)),
+            (30, *ll(0, 0.6), 80.0), (40, *ll(0, 0.8), 5.0, "walking"), (50, *ll(0, 1), 5.0, "")])
+        pts, _, _, kind = rt.read_track_file("2026-10-30_09-00-00.csv")
+        self.assertEqual(kind, "Waytrace recording")
+        self.assertEqual([p.mode for p in pts], ["IN_VEHICLE", "IN_VEHICLE", "IN_VEHICLE", "WALKING", None],
+                         "a red light keeps the drive's mode; the 80 m point is left out")
+        self.assertEqual(pts[0].t, T_DAY)
+        self.assertEqual(pts[0].acc, 5.0)
+
+    def test_picking_recordings_by_date(self):
+        os.makedirs("recs")
+        for name in ("2026-10-28_08-00-00.csv", "2026-10-29_22-00-00.csv", "2026-10-30_12-00-00.csv",
+                     "2026-11-02_08-00-00.csv"):
+            write_recording(os.path.join("recs", name), [(0, *ll(0, 0)), (60, *ll(0, 1))])
+        with open("recs/2026-10-30_12-00-00.log.json", "w") as fh:
+            fh.write("{}")
+        files, looked = rt.recording_files(["recs"], date(2026, 10, 30), date(2026, 10, 30))
+        # the 29 Oct one may run past midnight (the next starts on the 30th); the 28 Oct one can't
+        self.assertEqual([os.path.basename(f) for f in files], ["2026-10-29_22-00-00.csv", "2026-10-30_12-00-00.csv"])
+        self.assertEqual(looked, 4)
+        with self.assertRaises(ValueError):
+            rt.recording_files(["nowhere"], None, None)
+
+    def timeline_and_recording(self):
+        """Timeline: four sparse points down the middle of the grid, 09:00-09:06, where
+        Wisconsin and Connecticut fit equally. The recording drove Wisconsin 09:01-09:05."""
+        path = [{"point": f"{a:.7f}°, {b:.7f}°", "time": (T_DAY + timedelta(minutes=m)).isoformat()}
+                for m, (a, b) in ((0, ll(0, 2.5)), (2, ll(1.5, 2.5)), (4, ll(3, 2.5)), (6, ll(4, 2.5)))]
+        with open("Timeline.json", "w", encoding="utf-8") as fh:
+            json.dump({"semanticSegments": [
+                {"startTime": T_DAY.isoformat(), "endTime": (T_DAY + timedelta(minutes=7)).isoformat(),
+                 "activity": {"topCandidate": {"type": "IN_PASSENGER_VEHICLE"}}},
+                {"startTime": T_DAY.isoformat(), "endTime": (T_DAY + timedelta(hours=1)).isoformat(),
+                 "timelinePath": path}]}, fh)
+        os.makedirs("recs", exist_ok=True)
+        write_recording("recs/2026-10-30_09-01-30.csv", drive_along([(0, 2), (4, 2)], 90, secs_per_point=5))
+        write_recording("recs/2026-10-29_07-00-00.csv", [(0, *ll(5, 5)), (60, *ll(5, 4))],
+                        start=T_DAY - timedelta(days=1, hours=2))
+
+    def test_recordings_take_the_place_of_timeline_points(self):
+        self.timeline_and_recording()
+        log = []
+        pts, _, _ = rt.read_points(["Timeline.json"], "2026-10-30", log=log.append, recordings=["recs"])
+        self.assertIn("  Recordings: 1 of 2 have points on these dates.", log)
+        self.assertIn("  Recordings cover 3 min; 2 point(s) from the other files in that time left out.", log)
+        timeline = [p for p in pts if p.acc is None]
+        self.assertEqual([p.t.minute for p in timeline], [0, 6], "09:02 and 09:04 are inside the recording")
+        wisc = {w["id"] for w in WAYS if w["tags"].get("name", "").startswith("Wisconsin")}
+        code, out, path = run_main(["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "recs",
+                                    "--no-outlines", "--no-junctions"])
+        self.assertEqual(code, 0, out)
+        g = read_kml(path)
+        self.assertTrue(g.contains(at(2, 2)), "Wisconsin, from the recording")
+        self.assertFalse(g.contains(at(2, 3)), "not Connecticut")
+
+    def test_recordings_on_the_line(self):
+        self.timeline_and_recording()
+        code, out, path = run_main(["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "recs",
+                                    "--line-only"])
+        self.assertEqual(code, 0, out)
+        text = open(path, encoding="utf-8").read()
+        self.assertIn("<Data name=\"horizontal_accuracy_m\"><value>5.0</value></Data>", text)
+        inside, before = ll(1.5, 2.5), ll(0, 2.5)              # Timeline's 09:02 and 09:00 points
+        self.assertNotIn(f"{inside[1]:.7f},{inside[0]:.7f}", text, "inside the recording: left out")
+        self.assertIn(f"{before[1]:.7f},{before[0]:.7f}", text)
+
+    def test_recordings_option_and_batch(self):
+        self.assertEqual(run_main(["--road", "x", "--state", "DC", "--recordings", "recs"])[0], 2)
+        self.assertEqual(rk._batch_row_args({"recordings": "D:/iCloud/Recordings"}),
+                         ["--recordings", "D:/iCloud/Recordings"])
 
 
 class MirrorStatsTests(TempDirTest):

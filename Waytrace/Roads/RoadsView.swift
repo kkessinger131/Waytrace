@@ -527,6 +527,14 @@ struct TrackSections: View {
         }
 
         Section {
+            Toggle("Use my recordings", isOn: $form.recordings)
+        } header: {
+            Text("Recordings")
+        } footer: {
+            Text("Waytrace recordings on this phone from these dates. Where a recording covers the time, its points are used instead of the other files' (such as a Timeline's sparser ones), for the roads and on the line.")
+        }
+
+        Section {
             Picker("Dates", selection: $form.dateKind) {
                 ForEach(DateKind.allCases) { Text($0.title).tag($0) }
             }

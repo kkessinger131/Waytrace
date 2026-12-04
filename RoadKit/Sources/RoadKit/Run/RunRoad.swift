@@ -6,7 +6,9 @@ extension RoadToKML {
 
     /// run_road: a named road from OSM and/or TIGER/Line (or one OSM XML document).
     func runRoad(_ o: Options) throws -> String? {
-        if o.photos != nil || o.line || o.lineOnly { throw UsageError("--photos, --line and --line-only go with --track") }
+        if o.photos != nil || o.recordings != nil || o.line || o.lineOnly {
+            throw UsageError("--photos, --recordings, --line and --line-only go with --track")
+        }
         var road = Py.strip(o.road)
         let city = Py.strip(o.city), county = Py.strip(o.county)
         var output = Py.strip(o.output)

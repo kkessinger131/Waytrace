@@ -8,7 +8,7 @@ Nominatim / Census servers from test_road_to_kml.py, and saves what it made:
     OUT_DIR/manifest.json        one entry per job: name, argv, exit code, output name
     OUT_DIR/<name>.kml           the KML road_to_kml.py wrote
     OUT_DIR/<name>_line.kml      the line KML, for jobs with --line or --line-only
-    OUT_DIR/inputs/...           GPS files the --track jobs read
+    OUT_DIR/inputs/...           GPS files (and the recordings folder) the --track jobs read
 
 RoadKit's CrossCheckTests (the Swift port, in the Waytrace app) then runs the
 same jobs through its own engine and checks that both drew the same road
@@ -122,8 +122,25 @@ JOBS = [
      "Timeline.json;photos.csv"),
     ("recording_line", ["--track", "Records.json", "--date", "2026-10-30", "--line-only", "--output", "rec.kml"],
      "Records.json"),
+    ("track_recordings", ["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "recs", "--line"],
+     "Timeline.json;recs"),
+    ("recordings_photos", ["--track", "Timeline.json", "--recordings", "recs", "--photos", "photos.csv",
+                           "--line-only"], "Timeline.json;recs;photos.csv"),
 ]
-MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos}
+def recordings(path):
+    """A recordings folder: a Waytrace recording of the drive along Cathedral from
+    09:01 (every 4 s, 20 m apart), one from the day before, and a CSV that isn't a
+    recording."""
+    os.makedirs(path, exist_ok=True)
+    T.write_recording(os.path.join(path, "2026-10-30_09-01-00.csv"),
+                      T.drive_along([(0, 0), (0, 2)], 60, secs_per_point=4))
+    T.write_recording(os.path.join(path, "2026-10-29_07-00-00.csv"), [(0, *T.ll(5, 5)), (60, *T.ll(5, 4))],
+                      start=T.T_DAY - timedelta(days=1, hours=2))
+    with open(os.path.join(path, "notes.csv"), "w", encoding="utf-8") as fh:
+        fh.write("what,where\nlunch,home\n")
+
+
+MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings}
 
 
 def main(out_dir):
@@ -138,8 +155,11 @@ def main(out_dir):
         os.chdir(work)
         try:
             for need in (needs or "").split(";"):
-                if need:
-                    shutil.copy(os.path.join(out_dir, "inputs", need), need)
+                src = os.path.join(out_dir, "inputs", need)
+                if need and os.path.isdir(src):
+                    shutil.copytree(src, need)
+                elif need:
+                    shutil.copy(src, need)
             code, text, result = T.run_main(argv)
             line = next((m for m in re.findall(r"Saved: (\S+)", text) if m.endswith("_line.kml")
                          or "--line-only" in argv), None)

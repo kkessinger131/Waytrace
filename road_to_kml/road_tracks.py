@@ -422,6 +422,66 @@ def _read_geojson(data, path, points):
                 points.append(TrackPoint(t, float(c[1]), float(c[0]), None, None, f"{path}#{n}"))
 
 
+# Waytrace's Core Motion labels -> activity types, as the app writes them into
+# Records.json (Exporter.recordsModes).
+_WAYTRACE_MODES = {"automotive": "IN_VEHICLE", "cycling": "ON_BICYCLE", "running": "RUNNING",
+                   "walking": "WALKING", "stationary": "STILL"}
+
+
+def waytrace_modes(labels):
+    """Activity types for a recording's points: a run of 'stationary' between two
+    points of the same moving type (a red light) takes that type, so the trip
+    isn't cut in two there."""
+    modes = [_WAYTRACE_MODES.get(a or "") for a in labels]
+    i = 0
+    while i < len(modes):
+        if modes[i] != "STILL":
+            i += 1
+            continue
+        j = i
+        while j < len(modes) and modes[j] == "STILL":
+            j += 1
+        if i > 0 and j < len(modes) and modes[i - 1] is not None and modes[i - 1] == modes[j] \
+                and modes[i - 1] != "STILL":
+            for k in range(i, j):
+                modes[k] = modes[i - 1]
+        i = j
+    return modes
+
+
+def _read_waytrace_csv(text, points, raw_max_acc):
+    """A Waytrace recording (.csv): unix_time, latitude, longitude,
+    horizontal_accuracy_m, activity, ... Read like the app's Records.json copy of
+    it: points less accurate than raw_max_acc are left out."""
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(text)))
+    col = {h.strip().lower(): i for i, h in enumerate(rows[0])} if rows else {}
+    if not {"unix_time", "latitude", "longitude"} <= set(col):
+        raise ValueError("not a Waytrace recording")
+    raw = []
+    for r in rows[1:]:
+        def cell(name):
+            i = col.get(name)
+            return r[i].strip() if i is not None and i < len(r) else ""
+        try:
+            t, lat, lon = float(cell("unix_time")), float(cell("latitude")), float(cell("longitude"))
+        except ValueError:
+            continue                              # a damaged line
+        if not all(map(math.isfinite, (t, lat, lon))):
+            continue
+        try:
+            acc = float(cell("horizontal_accuracy_m"))
+        except ValueError:
+            acc = None
+        raw.append((t, lat, lon, acc, cell("activity")))
+    raw.sort(key=lambda x: x[0])
+    for (t, lat, lon, acc, _), mode in zip(raw, waytrace_modes([x[4] for x in raw])):
+        if acc is not None and acc > raw_max_acc:
+            continue
+        _add(points, datetime.fromtimestamp(t, timezone.utc), (lat, lon), acc=acc, mode=mode)
+
+
 def read_track_file(path, raw_max_acc=40.0):
     """Read one GPS/history file. Returns (points, activities, visits, kind)."""
     points, activities, visits = [], [], []
@@ -435,6 +495,11 @@ def read_track_file(path, raw_max_acc=40.0):
             return points, activities, visits, "GPX"
         _read_kml(root, path, points)
         return points, activities, visits, "KML"
+
+    first = raw.decode("utf-8-sig", errors="replace").split("\n", 1)[0].lower()
+    if "unix_time" in first and "latitude" in first:
+        _read_waytrace_csv(raw.decode("utf-8-sig", errors="replace"), points, raw_max_acc)
+        return points, activities, visits, "Waytrace recording"
 
     data = json.loads(raw.decode("utf-8-sig"))
     if isinstance(data, list):
@@ -614,9 +679,58 @@ def _moving_visit_mode(speed, start, end, activities, near=timedelta(minutes=5))
     return "UNKNOWN_TRAVEL"              # mapped as 'other' (any road or path)
 
 
-def read_points(paths, date_spec=None, max_days_without_date=31, log=print):
+_RECORDING_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}(?:_\d+)?\.csv$", re.I)
+RECORDING_GAP = timedelta(minutes=10)     # a longer break in a recording ends what it covers
+RECORDING_MARGIN = timedelta(seconds=60)  # Timeline's minute-stamped points either side
+
+
+def recording_files(paths, first=None, last=None):
+    """The Waytrace recordings (.csv) in these folders and files that may hold
+    points from first..last (dates; None = open). A recording is named for the
+    local time it started (2026-10-30_09-12-44.csv) and ends before the next one
+    starts, so a file is kept if it started by `last` and the next one started on
+    or after `first`. Files named otherwise are always kept. Returns (files,
+    number of recordings looked at)."""
+    files = []
+    for path in paths:
+        if os.path.isdir(path):
+            files += [os.path.join(path, n) for n in sorted(os.listdir(path))
+                      if n.lower().endswith(".csv") and not n.startswith(".")]
+        elif os.path.isfile(path):
+            files.append(path)
+        else:
+            raise ValueError(f"Recordings: can't find {path}.")
+    named, other = [], []
+    for f in files:
+        m = _RECORDING_NAME.match(os.path.basename(f))
+        (named if m else other).append((date(int(m[1]), int(m[2]), int(m[3])) if m else None, f))
+    named.sort(key=lambda x: (x[0], os.path.basename(x[1])))
+    keep = []
+    for i, (start, f) in enumerate(named):
+        nxt = named[i + 1][0] if i + 1 < len(named) else None
+        if (last is None or start <= last) and (first is None or nxt is None or nxt >= first):
+            keep.append(f)
+    return keep + [f for _, f in other], len(files)
+
+
+def _covered(recorded):
+    """The time spans the recordings cover: runs of their points with no break
+    longer than RECORDING_GAP, widened by RECORDING_MARGIN."""
+    spans = []
+    for t in sorted(p.t for p in recorded if p.t is not None):
+        if spans and t - spans[-1][1] <= RECORDING_GAP:
+            spans[-1][1] = t
+        else:
+            spans.append([t, t])
+    return [(a - RECORDING_MARGIN, b + RECORDING_MARGIN) for a, b in spans]
+
+
+def read_points(paths, date_spec=None, max_days_without_date=31, log=print, recordings=None):
     """Read files and keep the dates asked for. Returns (points, activities,
-    visits), points in file order."""
+    visits), points in file order. With `recordings` (Waytrace recording folders
+    or files), the recordings that overlap those dates (or the files' own dates)
+    are read too, and where one covers the time its points are used instead of
+    the other files'."""
     points, activities, visits = [], [], []
     for path in paths:
         pts, acts, vis, kind = read_track_file(path)
@@ -627,6 +741,48 @@ def read_points(paths, date_spec=None, max_days_without_date=31, log=print):
 
     points = _localize(points, activities, visits)
     rng = parse_date_spec(date_spec)
+
+    if recordings:
+        if rng is not None:
+            first, last = rng
+        elif date_spec is None and any(p.t is not None for p in points):
+            days = [local_date(p.t) for p in points if p.t is not None]
+            first, last = min(days), max(days)
+        else:
+            first = last = None
+        files, looked = recording_files(recordings, first, last)
+        recorded, lines = [], []
+        for path in files:
+            try:
+                pts, _, _, kind = read_track_file(path)
+            except (ValueError, ET.ParseError):
+                kind = None
+            if kind != "Waytrace recording":
+                lines.append(f"  Note: {os.path.basename(path)} isn't a Waytrace recording; skipped.")
+                continue
+            pts = [p for p in _localize(pts, activities, visits)
+                   if (first is None or local_date(p.t) >= first) and (last is None or local_date(p.t) <= last)]
+            if pts:
+                lines.append(f"  {os.path.basename(path)}: {kind}, {len(pts)} point(s)")
+            recorded += pts
+        used = sum(1 for line in lines if not line.startswith("  Note:"))
+        log(f"  Recordings: {used} of {looked} have points on these dates.")
+        for line in lines:
+            log(line)
+        spans = _covered(recorded)
+        starts = [a for a, _ in spans]
+
+        def covered(t):
+            i = bisect.bisect_right(starts, t) - 1
+            return i >= 0 and t <= spans[i][1]
+
+        kept = [p for p in points if p.t is None or not covered(p.t)]
+        if spans:
+            secs = sum((b - a - 2 * RECORDING_MARGIN).total_seconds() for a, b in spans)
+            h, m = divmod(int(round(secs / 60)), 60)
+            log(f"  Recordings cover {f'{h} h {m} min' if h else f'{m} min'}; "
+                f"{len(points) - len(kept)} point(s) from the other files in that time left out.")
+        points = kept + recorded
     timed = [p for p in points if p.t is not None]
     if rng is None and date_spec is None and timed:
         days = {local_date(p.t) for p in timed}
@@ -866,6 +1022,61 @@ def read_photos(paths, log=print):
     return [p for p in photos if p.t is not None]
 
 
+def time_slack(p):
+    """How far off a point's time may be, in seconds. Timeline's path points are
+    stamped only to the whole minute (the iPhone export counts whole minutes from
+    the segment's start), so a point at :00 may be from any time that minute or
+    the one before; other times (recordings, GPX) are taken as exact."""
+    return 60.0 if p.t.second == 0 and p.t.microsecond == 0 else 0.0
+
+
+def photo_slot(pts, ph):
+    """Where a photo with a location goes among time-ordered points: the gap
+    (k = between pts[k-1] and pts[k]) that adds the least distance to the path,
+    among the gaps its time allows. With exact times that's its own place in
+    time; with minute-stamped points it may be a gap or two either side, so a
+    photo doesn't send the line back to where it was a minute before."""
+    times = [p.t for p in pts]
+    i = bisect.bisect_right(times, ph.t)
+
+    def allowed(k):
+        lo = pts[k - 1].t - timedelta(seconds=time_slack(pts[k - 1])) if k > 0 else None
+        hi = pts[k].t + timedelta(seconds=time_slack(pts[k])) if k < len(pts) else None
+        return (lo is None or ph.t >= lo) and (hi is None or ph.t <= hi)
+
+    cands = [i]
+    k = i - 1
+    while k >= 0 and allowed(k):
+        cands.append(k)
+        k -= 1
+    k = i + 1
+    while k <= len(pts) and allowed(k):
+        cands.append(k)
+        k += 1
+
+    def added(k):
+        a = pts[k - 1] if k > 0 else None
+        b = pts[k] if k < len(pts) else None
+        d = sum(haversine(q.lat, q.lon, ph.lat, ph.lon) for q in (a, b) if q is not None)
+        return d - haversine(a.lat, a.lon, b.lat, b.lon) if a is not None and b is not None else d
+
+    return min(cands, key=lambda k: (round(added(k), 6), abs(k - i)))
+
+
+def _backtracks(a, b, ph, slack):
+    """True if the photo lies behind a or past b, along the way from a to b,
+    by more than slack metres (it would send the route back on itself)."""
+    length = haversine(a.lat, a.lon, b.lat, b.lon)
+    if length < 1.0:
+        return False
+    kx = math.cos(math.radians((a.lat + b.lat) / 2)) * 111320.0
+    ky = 111320.0
+    bx, by = (b.lon - a.lon) * kx, (b.lat - a.lat) * ky
+    px, py = (ph.lon - a.lon) * kx, (ph.lat - a.lat) * ky
+    along = (px * bx + py * by) / math.hypot(bx, by)
+    return along < -slack or along > math.hypot(bx, by) + slack
+
+
 def add_photos(trips, photos, log=print):
     """Each photo with a location, taken during a trip, becomes one more point of
     that trip at its time, if it fits: getting there from the trip's point before
@@ -893,31 +1104,37 @@ def add_photos(trips, photos, log=print):
                 continue
             done.add(k)
             ph = located[k]
-            i = bisect.bisect_right(times, ph.t)
+            i = photo_slot(pts, ph)
             before, after = pts[i - 1] if i > 0 else None, pts[i] if i < len(pts) else None
             slack = PHOTO_SLACK_M + (ph.acc or 0.0)
             reach = 0.0
             for q in (before, after):
                 if q is not None:
                     reach += haversine(q.lat, q.lon, ph.lat, ph.lon)
-            ends = [q.t for q in (before, after) if q is not None]
-            span = abs((max(ends) - min(ends)).total_seconds()) if len(ends) == 2 else 0.0
-            if reach <= vmax * span + slack * len(ends):
-                extra.append(TrackPoint(ph.t, ph.lat, ph.lon, ph.acc, None, "photo"))
+            ends = [q for q in (before, after) if q is not None]
+            span = (abs((ends[1].t - ends[0].t).total_seconds()) + time_slack(ends[0]) + time_slack(ends[1])
+                    if len(ends) == 2 else 0.0)
+            fits = reach <= vmax * span + slack * len(ends)
+            if fits and before is not None and after is not None and _backtracks(before, after, ph, slack):
+                fits = False
+            if fits:
+                extra.append((i, TrackPoint(ph.t, ph.lat, ph.lon, ph.acc, None, "photo")))
                 used += 1
             else:
                 misfit += 1
         if extra:
-            merged = sorted([(p.t, 0, n, p) for n, p in enumerate(pts)] +
-                            [(p.t, 1, n, p) for n, p in enumerate(extra)])
-            trip = Trip(trip.category, [m[3] for m in merged])
+            # each photo goes into its gap; photos in one gap in time order
+            merged = sorted([(n, 0, p.t, n, p) for n, p in enumerate(pts)] +
+                            [(g - 0.5, 1, p.t, n, p) for n, (g, p) in enumerate(extra)],
+                            key=lambda m: m[:4])
+            trip = Trip(trip.category, [m[4] for m in merged])
         out.append(trip)
     rest = len(located) - used - misfit
     parts = [f"{used} added to the trips they were taken on"]
     if rest:
         parts.append(f"{rest} taken while stopped or outside these trips")
     if misfit:
-        parts.append(f"{misfit} too far from where the trip went at the time (left out)")
+        parts.append(f"{misfit} off the trip's path at the time (left out)")
     log(f"  Photos with a location: {'; '.join(parts)}.")
     return out
 
@@ -1035,26 +1252,31 @@ def line_kml(title, folder, pts, photos=()):
             return ph._replace(t=ph.t.astimezone(near.t.tzinfo))
         return ph
 
-    markers, unplaced = [], 0
+    # Each photo's gap in the line (between pts[slot-1] and pts[slot]): where it fits
+    # best for a photo with a location (photo_slot), its place in time for one placed
+    # by time. Photos keep their own order (their clocks agree with each other).
+    times = ptimes
+    markers, unplaced, last_slot = [], 0, 0
     for ph in sorted((localized(p) for p in photos if p.t is not None), key=lambda p: p.t):
         if not days[0] <= local_date(ph.t) <= days[1]:
             continue
         if ph.lat is not None:
-            markers.append((ph, ph.lat, ph.lon, "photo"))
-            continue
-        spot = place_photo(ph.t, pts, piece_of)
-        if spot:
-            markers.append((ph, spot[0], spot[1], "line"))
+            slot = max(last_slot, photo_slot(pts, ph))
+            markers.append((ph, ph.lat, ph.lon, "photo", slot))
         else:
-            unplaced += 1
+            spot = place_photo(ph.t, pts, piece_of)
+            if not spot:
+                unplaced += 1
+                continue
+            slot = max(last_slot, bisect.bisect_right(times, ph.t))
+            markers.append((ph, spot[0], spot[1], "line", slot))
+        last_slot = slot
 
-    # The line: points and photo vertices in time order; a photo joins the piece of
-    # the point before it (or after it, at the start).
-    times = [p.t for p in pts]
-    verts = [(p.t, 0, k, p.lat, p.lon, piece_of[k]) for k, p in enumerate(pts)]
-    for k, (ph, lat, lon, _) in enumerate(markers):
-        i = bisect.bisect_right(times, ph.t)
-        verts.append((ph.t, 1, k, lat, lon, piece_of[max(0, i - 1)]))
+    # The line: the points in time order, each photo in its gap; a photo joins the
+    # piece of the point before it (or after it, at the start).
+    verts = [(k, 0, k, p.lat, p.lon, piece_of[k]) for k, p in enumerate(pts)]
+    for k, (ph, lat, lon, _, slot) in enumerate(markers):
+        verts.append((slot - 0.5, 1, k, lat, lon, piece_of[max(0, slot - 1)]))
     verts.sort(key=lambda v: (v[0], v[1], v[2]))
     lines = defaultdict(list)
     for v in verts:
@@ -1085,10 +1307,9 @@ def line_kml(title, folder, pts, photos=()):
              "<styleUrl>#fix</styleUrl><ExtendedData>"
              + "".join(f'<Data name="{a}"><value>{_xml(b)}</value></Data>' for a, b in data)
              + f"</ExtendedData><Point><coordinates>{p.lon:.7f},{p.lat:.7f}</coordinates></Point></Placemark>")
-        items.append((p.t, 0, k, s))
-    for k, (ph, lat, lon, source) in enumerate(markers):
-        i = bisect.bisect_right(times, ph.t)
-        before, after = (pts[i - 1] if i > 0 else None), (pts[i] if i < len(pts) else None)
+        items.append((k, 0, k, s))
+    for k, (ph, lat, lon, source, slot) in enumerate(markers):
+        before, after = (pts[slot - 1] if slot > 0 else None), (pts[slot] if slot < len(pts) else None)
         kind = "video" if ph.video else "photo"
         how = (f"location from the {kind}" if source == "photo"
                else f"no location in the {kind}, so placed on the line by time")
@@ -1112,7 +1333,7 @@ def line_kml(title, folder, pts, photos=()):
              f"<TimeStamp><when>{_utc(ph.t)}</when></TimeStamp><styleUrl>#{style}</styleUrl><ExtendedData>"
              + "".join(f'<Data name="{a}"><value>{_xml(b)}</value></Data>' for a, b in data)
              + f"</ExtendedData><Point><coordinates>{lon:.7f},{lat:.7f}</coordinates></Point></Placemark>")
-        items.append((ph.t, 1, k, s))
+        items.append((slot - 0.5, 1, k, s))
     items.sort(key=lambda it: (it[0], it[1], it[2]))
     n_ph = len(markers)
     x += ["<Folder>", f"<name>Points and photos ({n_ph} photo{'' if n_ph == 1 else 's'})</name>"

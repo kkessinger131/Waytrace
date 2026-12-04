@@ -101,7 +101,7 @@ extension RoadToKML {
         "road": "--road", "state": "--state", "county": "--county", "city": "--city", "source": "--source",
         "output": "--output", "notes": "--notes", "lanes": "--lanes", "leftwidth": "--leftwidth",
         "rightwidth": "--rightwidth", "from": "--from", "to": "--to", "track": "--track", "date": "--date",
-        "travel_modes": "--travel-modes", "photos": "--photos",
+        "travel_modes": "--travel-modes", "photos": "--photos", "recordings": "--recordings",
     ]
     static let batchFlagColumns: [String: (String, String?)] = [
         "strip_inner": ("--strip-inner", nil), "wait": ("--wait", nil), "ramps": ("--ramps", nil),
@@ -122,7 +122,7 @@ extension RoadToKML {
                     tokens.append(flag)
                     let parts = value.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
                     tokens += parts.map { Py.strip(String($0)) }
-                } else if col == "track" || col == "photos" {
+                } else if col == "track" || col == "photos" || col == "recordings" {
                     tokens += [flag] + value.split(separator: ";").map { Py.strip(String($0)) }.filter { !$0.isEmpty }
                 } else {
                     tokens += [flag, value]

@@ -56,6 +56,56 @@ extension Tracks {
         }
     }
 
+    /// time_slack: how far off a point's time may be (s). Timeline's path points are stamped
+    /// only to the whole minute; other times are taken as exact.
+    static func timeSlack(_ p: TrackPoint) -> Double {
+        let s = p.t!.date.timeIntervalSince1970
+        let whole = s.rounded(.down)
+        let micro = ((s - whole) * 1e6).rounded()
+        return Int(whole).quotientAndRemainder(dividingBy: 60).remainder == 0 && (micro == 0 || micro == 1e6) ? 60 : 0
+    }
+
+    /// photo_slot: the gap (k = between pts[k-1] and pts[k]) a photo with a location goes in:
+    /// of the gaps its time allows, the one that adds the least distance to the path.
+    static func photoSlot(_ pts: [TrackPoint], _ ph: Photo) -> Int {
+        let times = pts.map { $0.t! }
+        let t = ph.t!
+        let i = bisectRight(times, t)
+        func allowed(_ k: Int) -> Bool {
+            let lo = k > 0 ? pts[k - 1].t!.adding(seconds: -timeSlack(pts[k - 1])) : nil
+            let hi = k < pts.count ? pts[k].t!.adding(seconds: timeSlack(pts[k])) : nil
+            return (lo.map { t >= $0 } ?? true) && (hi.map { t <= $0 } ?? true)
+        }
+        var cands = [i]
+        var k = i - 1
+        while k >= 0 && allowed(k) { cands.append(k); k -= 1 }
+        k = i + 1
+        while k <= pts.count && allowed(k) { cands.append(k); k += 1 }
+        func added(_ k: Int) -> Double {
+            let a = k > 0 ? pts[k - 1] : nil, b = k < pts.count ? pts[k] : nil
+            var d = 0.0
+            for q in [a, b].compactMap({ $0 }) { d += haversine(q.lat, q.lon, ph.lat!, ph.lon!) }
+            if let a, let b { return d - haversine(a.lat, a.lon, b.lat, b.lon) }
+            return d
+        }
+        func key(_ k: Int) -> (Double, Int) { ((added(k) * 1e6).rounded(.toNearestOrEven) / 1e6, abs(k - i)) }
+        var best = cands[0]
+        for c in cands.dropFirst() where key(c) < key(best) { best = c }
+        return best
+    }
+
+    /// _backtracks: the photo lies behind a or past b, along the way from a to b, by more
+    /// than slack metres.
+    static func backtracks(_ a: TrackPoint, _ b: TrackPoint, _ ph: Photo, slack: Double) -> Bool {
+        if haversine(a.lat, a.lon, b.lat, b.lon) < 1.0 { return false }
+        let kx = cos((a.lat + b.lat) / 2 * .pi / 180) * 111320.0, ky = 111320.0
+        let bx = (b.lon - a.lon) * kx, by = (b.lat - a.lat) * ky
+        let px = (ph.lon! - a.lon) * kx, py = (ph.lat! - a.lat) * ky
+        let len = (bx * bx + by * by).squareRoot()
+        let along = (px * bx + py * by) / len
+        return along < -slack || along > len + slack
+    }
+
     /// add_photos: each photo with a location, taken during a trip, becomes one more point of
     /// that trip at its time, if it fits: getting there from the trip's point before and on to
     /// the point after must be possible in the time between them. Photos taken while you were
@@ -75,30 +125,35 @@ extension Tracks {
             }
             let times = pts.map { $0.t! }
             let lo = bisectLeft(taken, times[0]), hi = bisectRight(taken, times[times.count - 1])
-            var extra: [TrackPoint] = []
+            var extra: [(Int, TrackPoint)] = []
             let vmax = photoVmax[trip.category] ?? 45.0
             for k in lo..<max(lo, hi) where !done.contains(k) {
                 done.insert(k)
                 let ph = located[k]
-                let i = bisectRight(times, ph.t!)
+                let i = photoSlot(pts, ph)
                 let before = i > 0 ? pts[i - 1] : nil, after = i < pts.count ? pts[i] : nil
                 let slack = photoSlackM + (ph.acc ?? 0)
                 var reach = 0.0
                 for q in [before, after].compactMap({ $0 }) { reach += haversine(q.lat, q.lon, ph.lat!, ph.lon!) }
-                let ends = [before, after].compactMap { $0?.t }
-                let span = ends.count == 2 ? abs(ends.max()!.seconds(since: ends.min()!)) : 0
-                if reach <= vmax * span + slack * Double(ends.count) {
-                    extra.append(TrackPoint(ph.t, ph.lat!, ph.lon!, ph.acc, nil, "photo"))
+                let ends = [before, after].compactMap { $0 }
+                let span = ends.count == 2
+                    ? abs(ends[1].t!.seconds(since: ends[0].t!)) + timeSlack(ends[0]) + timeSlack(ends[1]) : 0
+                var fits = reach <= vmax * span + slack * Double(ends.count)
+                if fits, let before, let after, backtracks(before, after, ph, slack: slack) { fits = false }
+                if fits {
+                    extra.append((i, TrackPoint(ph.t, ph.lat!, ph.lon!, ph.acc, nil, "photo")))
                     used += 1
                 } else {
                     misfit += 1
                 }
             }
             if !extra.isEmpty {
-                let merged = pts.enumerated().map { (t: $0.element.t!, kind: 0, n: $0.offset, p: $0.element) }
-                    + extra.enumerated().map { (t: $0.element.t!, kind: 1, n: $0.offset, p: $0.element) }
+                // each photo goes into its gap; photos in one gap in time order
+                let merged = pts.enumerated().map { (pos: Double($0.offset), kind: 0, t: $0.element.t!, n: $0.offset, p: $0.element) }
+                    + extra.enumerated().map { (pos: Double($0.element.0) - 0.5, kind: 1, t: $0.element.1.t!, n: $0.offset, p: $0.element.1) }
                 trip.points = merged.sorted {
-                    $0.t != $1.t ? $0.t < $1.t : $0.kind != $1.kind ? $0.kind < $1.kind : $0.n < $1.n
+                    $0.pos != $1.pos ? $0.pos < $1.pos : $0.kind != $1.kind ? $0.kind < $1.kind
+                        : $0.t != $1.t ? $0.t < $1.t : $0.n < $1.n
                 }.map(\.p)
             }
             out.append(trip)
@@ -106,7 +161,7 @@ extension Tracks {
         let rest = located.count - used - misfit
         var parts = ["\(used) added to the trips they were taken on"]
         if rest > 0 { parts.append("\(rest) taken while stopped or outside these trips") }
-        if misfit > 0 { parts.append("\(misfit) too far from where the trip went at the time (left out)") }
+        if misfit > 0 { parts.append("\(misfit) off the trip's path at the time (left out)") }
         log("  Photos with a location: \(parts.joined(separator: "; ")).")
         return out
     }
@@ -211,28 +266,34 @@ extension Tracks {
             return ph
         }
 
-        var markers: [(ph: Photo, lat: Double, lon: Double, source: String)] = []
-        var unplaced = 0
+        // Each photo's gap in the line: where it fits best for a photo with a location, its
+        // place in time for one placed by time. Photos keep their own order.
+        let times = ptimes
+        var markers: [(ph: Photo, lat: Double, lon: Double, source: String, slot: Int)] = []
+        var unplaced = 0, lastSlot = 0
         for ph in stableSorted(photos.filter { $0.t != nil }.map(localized), by: { $0.t! < $1.t! }) {
             let d = ph.t!.localDate
             if !(days.0 <= d && d <= days.1) { continue }
+            let slot: Int
             if let lat = ph.lat, let lon = ph.lon {
-                markers.append((ph, lat, lon, "photo"))
+                slot = max(lastSlot, photoSlot(pts, ph))
+                markers.append((ph, lat, lon, "photo", slot))
             } else if let spot = placePhoto(ph.t!, pts, pieceOf) {
-                markers.append((ph, spot.0, spot.1, "line"))
+                slot = max(lastSlot, bisectRight(times, ph.t!))
+                markers.append((ph, spot.0, spot.1, "line", slot))
             } else {
                 unplaced += 1
+                continue
             }
+            lastSlot = slot
         }
 
-        // The line: points and photo vertices in time order.
-        let times = ptimes
-        var verts = pts.enumerated().map { (t: $0.element.t!, kind: 0, k: $0.offset, lat: $0.element.lat, lon: $0.element.lon, piece: pieceOf[$0.offset]) }
+        // The line: the points in time order, each photo in its gap.
+        var verts = pts.enumerated().map { (pos: Double($0.offset), kind: 0, k: $0.offset, lat: $0.element.lat, lon: $0.element.lon, piece: pieceOf[$0.offset]) }
         for (k, m) in markers.enumerated() {
-            let i = bisectRight(times, m.ph.t!)
-            verts.append((m.ph.t!, 1, k, m.lat, m.lon, pieceOf[max(0, i - 1)]))
+            verts.append((Double(m.slot) - 0.5, 1, k, m.lat, m.lon, pieceOf[max(0, m.slot - 1)]))
         }
-        verts.sort { $0.t != $1.t ? $0.t < $1.t : $0.kind != $1.kind ? $0.kind < $1.kind : $0.k < $1.k }
+        verts.sort { $0.pos != $1.pos ? $0.pos < $1.pos : $0.kind != $1.kind ? $0.kind < $1.kind : $0.k < $1.k }
         var lines: [Int: [String]] = [:]
         for v in verts { lines[v.piece, default: []].append("\(PyFmt.f(v.lon, 7)),\(PyFmt.f(v.lat, 7))") }
 
@@ -254,7 +315,7 @@ extension Tracks {
         func dataXML(_ data: [(String, String)]) -> String {
             data.map { "<Data name=\"\($0.0)\"><value>\(xml($0.1))</value></Data>" }.joined()
         }
-        var items: [(t: Stamp, kind: Int, k: Int, s: String)] = []
+        var items: [(pos: Double, kind: Int, k: Int, s: String)] = []
         for (k, p) in pts.enumerated() {
             var data = [("time_local", isoLocal(p.t!)), ("time_utc", utc(p.t!)),
                         ("latitude", PyFmt.f(p.lat, 7)), ("longitude", PyFmt.f(p.lon, 7))]
@@ -263,12 +324,11 @@ extension Tracks {
             let s = "<Placemark><name>\(clock(p.t!))</name><TimeStamp><when>\(utc(p.t!))</when></TimeStamp>"
                 + "<styleUrl>#fix</styleUrl><ExtendedData>" + dataXML(data)
                 + "</ExtendedData><Point><coordinates>\(PyFmt.f(p.lon, 7)),\(PyFmt.f(p.lat, 7))</coordinates></Point></Placemark>"
-            items.append((p.t!, 0, k, s))
+            items.append((Double(k), 0, k, s))
         }
         for (k, m) in markers.enumerated() {
             let ph = m.ph, t = ph.t!
-            let i = bisectRight(times, t)
-            let before = i > 0 ? pts[i - 1] : nil, after = i < pts.count ? pts[i] : nil
+            let before = m.slot > 0 ? pts[m.slot - 1] : nil, after = m.slot < pts.count ? pts[m.slot] : nil
             let kind = ph.video ? "video" : "photo"
             let how = m.source == "photo" ? "location from the \(kind)" : "no location in the \(kind), so placed on the line by time"
             var desc = "Taken \(clock(t)), \(how)."
@@ -288,9 +348,9 @@ extension Tracks {
             let s = "<Placemark><name>\(xml(ph.name))</name><description>\(xml(desc))</description>"
                 + "<TimeStamp><when>\(utc(t))</when></TimeStamp><styleUrl>#\(style)</styleUrl><ExtendedData>" + dataXML(data)
                 + "</ExtendedData><Point><coordinates>\(PyFmt.f(m.lon, 7)),\(PyFmt.f(m.lat, 7))</coordinates></Point></Placemark>"
-            items.append((t, 1, k, s))
+            items.append((Double(m.slot) - 0.5, 1, k, s))
         }
-        items.sort { $0.t != $1.t ? $0.t < $1.t : $0.kind != $1.kind ? $0.kind < $1.kind : $0.k < $1.k }
+        items.sort { $0.pos != $1.pos ? $0.pos < $1.pos : $0.kind != $1.kind ? $0.kind < $1.kind : $0.k < $1.k }
         let nPh = markers.count
         x += ["<Folder>", nPh > 0 ? "<name>Points and photos (\(nPh) photo\(nPh == 1 ? "" : "s"))</name>" : "<name>Points</name>"]
         x += items.map(\.s)

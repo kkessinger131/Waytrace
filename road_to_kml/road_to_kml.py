@@ -2297,6 +2297,11 @@ def build_parser():
                              "taken (needs: pip install exifread), or a photo list CSV as Waytrace "
                              "writes. A photo taken during a trip adds a point to it; with --line, "
                              "photos are also placed on the line.")
+    parser.add_argument("--recordings", nargs="+", default=None, metavar="PATH",
+                        help="With --track: Waytrace recordings to use too: folders of them (such as "
+                             "the backup's Recordings folder) or recording files (.csv). The ones that "
+                             "overlap the dates are read, and where a recording covers the time, its "
+                             "points are used instead of the other files'.")
     parser.add_argument("--line", action="store_true",
                         help="With --track: also save every point (and photo) as a line KML, like "
                              "a Waytrace recording's: <output>_line.kml")
@@ -2370,8 +2375,8 @@ def main(argv=None):
 # ---------------------------------------------------------------------------
 
 def run_road(args, parser):
-    if args.photos or args.line or args.line_only:
-        parser.error("--photos, --line and --line-only go with --track")
+    if args.photos or args.recordings or args.line or args.line_only:
+        parser.error("--photos, --recordings, --line and --line-only go with --track")
     road_name = args.road.strip()
     city      = args.city.strip()
     county    = args.county.strip()
@@ -2799,7 +2804,7 @@ def run_tracks(args, parser):
     print("  Output: line only" if args.line_only else f"  Source: {label}")
     try:
         photos = road_tracks.read_photos(args.photos) if args.photos else []
-        points, activities, visits = road_tracks.read_points(args.track, args.date)
+        points, activities, visits = road_tracks.read_points(args.track, args.date, recordings=args.recordings)
         line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
         if args.line_only:
             print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")
@@ -2945,6 +2950,7 @@ BATCH_VALUE_COLUMNS = {
     "source": "--source", "output": "--output", "notes": "--notes", "lanes": "--lanes",
     "leftwidth": "--leftwidth", "rightwidth": "--rightwidth", "from": "--from", "to": "--to",
     "track": "--track", "date": "--date", "travel_modes": "--travel-modes", "photos": "--photos",
+    "recordings": "--recordings",
 }
 BATCH_FLAG_COLUMNS = {   # column -> (flag when true, flag when false)
     "strip_inner": ("--strip-inner", None), "wait": ("--wait", None),
@@ -2982,7 +2988,7 @@ def _batch_row_args(row: dict) -> list[str]:
             flag = BATCH_VALUE_COLUMNS[col]
             if col == "source":
                 tokens += [flag] + value.split(None, 1)
-            elif col in ("track", "photos"):
+            elif col in ("track", "photos", "recordings"):
                 tokens += [flag] + [v.strip() for v in value.split(";") if v.strip()]
             else:
                 tokens += [flag, value]

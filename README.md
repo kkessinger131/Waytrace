@@ -359,15 +359,31 @@ matching and batches. It needs a network connection for the map data.
   photos and videos from those dates (`--photos`). Just before the run,
   Waytrace writes their names, times and places from the library to
   `Inputs/photos_<dates>.csv`. A photo with a location, taken during a trip,
-  becomes one more point of that trip, at its time, so the roads between
-  Timeline's sparse points are found more reliably. A photo is only used if
-  getting to it and back on course was possible in the time between the
-  trip's points either side; photos taken while you were stopped aren't used.
-  The log counts what was used and left out. On a computer, road_to_kml.py
-  reads photo folders instead (`--photos "D:\Pictures\iPhone"`).
+  becomes one more point of that trip, so the roads between Timeline's sparse
+  points are found more reliably. Timeline stamps its points only to the
+  minute while a photo's time is exact, so a photo goes between the two points,
+  among those its time allows, where it adds the least distance to the way;
+  that keeps the trip from seeming to double back. A photo is only used if
+  getting to it and back on course was possible in the time between those
+  points and it doesn't lie behind the one before or past the one after;
+  photos taken while you were stopped aren't used. The log counts what was
+  used and left out. On a computer, road_to_kml.py reads photo folders instead
+  (`--photos "D:\Pictures\iPhone"`).
+- **Use my recordings** (GPS history › Recordings, on by default) gives the run
+  this phone's Waytrace recordings from those dates (`--recordings ../Tracks`).
+  Where a recording covers the time (with breaks of up to 10 minutes, plus a
+  minute either side), its points are used and the other files' points for
+  that time (such as a Timeline's) are left out, for the roads and on the
+  line; the rest of the day comes from the other files. Timeline's activities
+  still say which trips were drives or walks. The log says how many recordings
+  were used and how many points they replaced. It's off for the daily road map
+  and **Map roads traveled**, which map a recording on its own. On a computer,
+  point road_to_kml.py at the backup's Recordings folder
+  (`--recordings "D:\iCloudDrive\Waytrace\Recordings"`).
 - **Also save the line** (GPS history › Line) also saves every point of those
-  dates as a line KML in the layout of a recording's KML, with the photos as
-  camera markers and vertices in time order: `track_2026-10-30_line.kml`
+  dates as a line KML in the layout of a recording's KML, with every photo as
+  a camera marker and a vertex, in the gap where it fits best (as above), so
+  the line doesn't zig-zag back to it: `track_2026-10-30_line.kml`
   (`--line`). **Line only** makes just that file, with no map downloads.
   Stops are included, as in a recording; the line breaks where 30 minutes or
   more passed and you moved over 1 km. So a Google Timeline day gets the same

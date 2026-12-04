@@ -211,6 +211,54 @@ public enum Tracks {
         }
     }
 
+    /// Waytrace's Core Motion labels -> activity types, as the app writes them into
+    /// Records.json (Exporter.recordsModes).
+    static let waytraceModeNames = ["automotive": "IN_VEHICLE", "cycling": "ON_BICYCLE", "running": "RUNNING",
+                                    "walking": "WALKING", "stationary": "STILL"]
+
+    /// waytrace_modes: a run of "stationary" between two points of the same moving type
+    /// (a red light) takes that type, so the trip isn't cut in two there.
+    static func waytraceModes(_ labels: [String]) -> [String?] {
+        var modes = labels.map { waytraceModeNames[$0] }
+        var i = 0
+        while i < modes.count {
+            guard modes[i] == "STILL" else { i += 1; continue }
+            var j = i
+            while j < modes.count, modes[j] == "STILL" { j += 1 }
+            if i > 0, j < modes.count, let before = modes[i - 1], before == modes[j], before != "STILL" {
+                for k in i..<j { modes[k] = before }
+            }
+            i = j
+        }
+        return modes
+    }
+
+    /// _read_waytrace_csv: a Waytrace recording, read like the app's Records.json copy of it
+    /// (points less accurate than maxAcc left out).
+    static func readWaytraceCSV(_ text: String, _ r: inout Read, maxAcc: Double) throws {
+        let rows = CSVReader.rows(text)
+        var col: [String: Int] = [:]
+        for (i, h) in (rows.first ?? []).enumerated() { col[Py.strip(h).lowercased()] = i }
+        guard col["unix_time"] != nil, col["latitude"] != nil, col["longitude"] != nil else {
+            throw InputError("not a Waytrace recording")
+        }
+        var raw: [(t: Double, lat: Double, lon: Double, acc: Double?, act: String)] = []
+        for row in rows.dropFirst() {
+            func cell(_ name: String) -> String {
+                guard let i = col[name], i < row.count else { return "" }
+                return Py.strip(row[i])
+            }
+            guard let t = RoadWidths.pyFloat(cell("unix_time")), let lat = RoadWidths.pyFloat(cell("latitude")),
+                  let lon = RoadWidths.pyFloat(cell("longitude")), t.isFinite, lat.isFinite, lon.isFinite else { continue }
+            raw.append((t, lat, lon, RoadWidths.pyFloat(cell("horizontal_accuracy_m")), cell("activity")))
+        }
+        raw = stableSorted(raw) { $0.t < $1.t }
+        for (x, mode) in zip(raw, waytraceModes(raw.map(\.act))) {
+            if let acc = x.acc, acc > maxAcc { continue }
+            r.add(Stamp(Date(timeIntervalSince1970: x.t), offset: 0), (lat: x.lat, lon: x.lon), acc: x.acc, mode: mode)
+        }
+    }
+
     static func readSemanticHistory(_ objs: [Any], _ r: inout Read) {
         for case let o as [String: Any] in objs {
             if let seg = o["activitySegment"] as? [String: Any], !seg.isEmpty {
@@ -321,6 +369,12 @@ public enum Tracks {
         }
         var bytes = data
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes = bytes.dropFirst(3) }
+        let text = String(decoding: bytes, as: UTF8.self)
+        let first = (text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "").lowercased()
+        if first.contains("unix_time") && first.contains("latitude") {
+            try readWaytraceCSV(text, &r, maxAcc: maxAcc)
+            return (r, "Waytrace recording")
+        }
         let json: Any
         do { json = try JSONSerialization.jsonObject(with: bytes, options: [.fragmentsAllowed]) } catch {
             throw InputError("Can't read \(path): it isn't valid JSON, GPX or KML.")

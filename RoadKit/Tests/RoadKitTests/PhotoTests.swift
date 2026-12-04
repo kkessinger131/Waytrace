@@ -57,7 +57,7 @@ final class PhotoTests: EngineTestCase {
         let trips = Tracks.addPhotos([sparseTrip()], photos, log: { log.append($0) })
         XCTAssertEqual(trips[0].points.count, 2)
         XCTAssertEqual(log, ["  Photos with a location: 0 added to the trips they were taken on; 1 taken while stopped "
-                             + "or outside these trips; 1 too far from where the trip went at the time (left out)."])
+                             + "or outside these trips; 1 off the trip's path at the time (left out)."])
     }
 
     func testLineOnlyNeedsNoDownloads() throws {
@@ -77,9 +77,33 @@ final class PhotoTests: EngineTestCase {
         XCTAssertTrue(out.contains("Line: \(route.count) point(s), 2 photo(s); 1 photo(s) without a location were too far"), out)
         let text = try String(contentsOf: path(p!), encoding: .utf8)
         XCTAssertTrue(text.contains("<name>IMG_10</name><description>Taken 09:02:30, location from the photo. "
-                                    + "Between the points at 09:02:00 and 09:03:00.</description>"), text)
+                                    + "Between the points at 09:01:00 and 09:02:00.</description>"), text)
         XCTAssertTrue(text.contains("Taken 09:04:30, no location in the photo, so placed on the line by time."))
         XCTAssertFalse(text.contains("IMG_12"))
+    }
+
+    func testMinuteTimesPlacePhotosWhereTheyFit() {
+        func pts(_ seconds: Double) -> [TrackPoint] {
+            [0.0, 1, 2, 3].enumerated().map { m, c in
+                let q = World.ll(0, c)
+                return TrackPoint(t0.adding(seconds: Double(m) * 60 + seconds), q.lat, q.lon, nil, nil, "x")
+            }
+        }
+        let at = World.ll(0, 1.5)
+        let photo = Photo("IMG_1", t0.adding(seconds: 140), at.lat, at.lon)
+        XCTAssertEqual(Tracks.photoSlot(pts(0), photo), 2, "between the 09:01 and 09:02 points, where it is")
+        XCTAssertEqual(Tracks.photoSlot(pts(7), photo), 3, "exact times: after 09:02:07, as taken")
+        XCTAssertEqual(Tracks.timeSlack(pts(0)[0]), 60)
+        XCTAssertEqual(Tracks.timeSlack(pts(7)[0]), 0)
+        let t = Tracks.addPhotos([Trip("drive", pts(0))], [photo], log: { _ in })
+        XCTAssertEqual(t[0].points.map(\.seg), ["x", "x", "photo", "x", "x"])
+        var far = photo
+        let back = World.ll(0, 0.5)
+        far.lat = back.lat; far.lon = back.lon
+        var log: [String] = []
+        let t2 = Tracks.addPhotos([Trip("drive", pts(7))], [far], log: { log.append($0) })
+        XCTAssertEqual(t2[0].points.count, 4)
+        XCTAssertTrue(log[0].contains("1 off the trip's path"), log[0])
     }
 
     func testPhotosGoWithTrackOnly() throws {

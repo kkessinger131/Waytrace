@@ -219,9 +219,55 @@ extension Tracks {
         return tripsFromPoints(r.points, r.activities, r.visits, travelModes: travelModes, gapMinutes: gapMinutes, log: log)
     }
 
-    /// read_points: read files and keep the dates asked for (points in file order).
+    /// Picks the recordings that may hold points from first...last: (files read, number looked at).
+    typealias RecordingSource = (_ first: DayDate?, _ last: DayDate?) throws -> (files: [(path: String, data: Data)], looked: Int)
+
+    static let recordingGap = 10.0 * 60
+    static let recordingMargin = 60.0
+
+    /// recording_files: of Waytrace recordings named for the local time they started
+    /// (2026-10-30_09-12-44.csv), the ones that may hold points from first...last: started
+    /// by `last`, and the next one started on or after `first`. Others are always kept.
+    static func recordingFiles(_ names: [String], first: DayDate?, last: DayDate?) -> [String] {
+        var named: [(day: DayDate, name: String)] = [], other: [String] = []
+        for n in names {
+            let base = (n as NSString).lastPathComponent
+            if let m = base.range(of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_\d+)?\.csv$"#,
+                                  options: [.regularExpression, .caseInsensitive]),
+               m.lowerBound == base.startIndex, let d = DayDate(iso: String(base.prefix(10))) {
+                named.append((d, n))
+            } else {
+                other.append(n)
+            }
+        }
+        named.sort { ($0.day, ($0.name as NSString).lastPathComponent) < ($1.day, ($1.name as NSString).lastPathComponent) }
+        var keep: [String] = []
+        for (i, f) in named.enumerated() {
+            let next = i + 1 < named.count ? named[i + 1].day : nil
+            if (last.map { f.day <= $0 } ?? true) && (first == nil || next == nil || next! >= first!) { keep.append(f.name) }
+        }
+        return keep + other
+    }
+
+    /// _covered: the spans the recordings cover (runs with no break over recordingGap),
+    /// widened by recordingMargin.
+    static func covered(_ recorded: [TrackPoint]) -> [(Stamp, Stamp)] {
+        var spans: [(Stamp, Stamp)] = []
+        for t in recorded.compactMap(\.t).sorted() {
+            if let last = spans.last, t.seconds(since: last.1) <= recordingGap {
+                spans[spans.count - 1].1 = t
+            } else {
+                spans.append((t, t))
+            }
+        }
+        return spans.map { ($0.0.adding(seconds: -recordingMargin), $0.1.adding(seconds: recordingMargin)) }
+    }
+
+    /// read_points: read files and keep the dates asked for (points in file order). With
+    /// recordings, those with points on these dates are read too, and where one covers the
+    /// time its points are used instead of the other files'.
     static func readPoints(_ files: [(path: String, data: Data)], dateSpec: String?, maxDaysWithoutDate: Int = 31,
-                           log: (String) -> Void) throws -> Read {
+                           recordings: RecordingSource? = nil, log: (String) -> Void) throws -> Read {
         var points: [TrackPoint] = [], activities: [Activity] = [], visits: [Visit] = []
         for f in files {
             let (r, kind) = try readTrackFile(f.data, path: f.path)
@@ -232,6 +278,50 @@ extension Tracks {
         }
         points = localize(points, activities, visits)
         let rng = try parseDateSpec(dateSpec)
+
+        if let recordings {
+            var first: DayDate?, last: DayDate?
+            if let rng {
+                (first, last) = rng
+            } else if dateSpec == nil, points.contains(where: { $0.t != nil }) {
+                let days = points.compactMap { $0.t?.localDate }
+                (first, last) = (days.min(), days.max())
+            }
+            let (recFiles, looked) = try recordings(first, last)
+            var recorded: [TrackPoint] = [], lines: [String] = []
+            for f in recFiles {
+                let name = (f.path as NSString).lastPathComponent
+                guard let (r, kind) = try? readTrackFile(f.data, path: f.path), kind == "Waytrace recording" else {
+                    lines.append("  Note: \(name) isn't a Waytrace recording; skipped.")
+                    continue
+                }
+                let pts = localize(r.points, activities, visits).filter { p in
+                    let d = p.t!.localDate
+                    return (first.map { d >= $0 } ?? true) && (last.map { d <= $0 } ?? true)
+                }
+                if !pts.isEmpty { lines.append("  \(name): \(kind), \(pts.count) point(s)") }
+                recorded += pts
+            }
+            let used = lines.filter { !$0.hasPrefix("  Note:") }.count
+            log("  Recordings: \(used) of \(looked) have points on these dates.")
+            lines.forEach(log)
+            let spans = covered(recorded)
+            let starts = spans.map(\.0)
+            func isCovered(_ t: Stamp) -> Bool {
+                let i = bisectRight(starts, t) - 1
+                return i >= 0 && t <= spans[i].1
+            }
+            let kept = points.filter { $0.t == nil || !isCovered($0.t!) }
+            if !spans.isEmpty {
+                let secs = spans.reduce(0.0) { $0 + $1.1.seconds(since: $1.0) - 2 * recordingMargin }
+                let total = Int((secs / 60).rounded(.toNearestOrEven))
+                let (h, m) = (total / 60, total % 60)
+                log("  Recordings cover \(h > 0 ? "\(h) h \(m) min" : "\(m) min"); "
+                    + "\(points.count - kept.count) point(s) from the other files in that time left out.")
+            }
+            points = kept + recorded
+        }
+
         let timed = points.compactMap(\.t)
         if rng == nil && dateSpec == nil && !timed.isEmpty {
             let days = Set(timed.map(\.localDate))

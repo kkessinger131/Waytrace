@@ -165,6 +165,29 @@ extension RoadToKML {
         return photos.filter { $0.t != nil }
     }
 
+    /// The recordings in these folders and files that may hold points on the dates, read.
+    func recordingSource(_ paths: [String]) -> Tracks.RecordingSource {
+        { [unowned self] first, last in
+            var names: [String] = []
+            for p in paths {
+                let url = resolvePath(p)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                    throw InputError("Recordings: can't find \(p).")
+                }
+                if isDir.boolValue {
+                    let items = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+                    names += items.filter { $0.lowercased().hasSuffix(".csv") && !$0.hasPrefix(".") }.sorted()
+                        .map { (p as NSString).appendingPathComponent($0) }
+                } else {
+                    names.append(p)
+                }
+            }
+            let keep = Tracks.recordingFiles(names, first: first, last: last)
+            return (try keep.map { (path: $0, data: try Data(contentsOf: self.resolvePath($0))) }, names.count)
+        }
+    }
+
     /// _write_line: save the line KML; returns its file name.
     func writeLine(_ o: Options, _ read: Tracks.Read, _ photos: [Photo]) throws -> String {
         let pts = Tracks.linePoints(read.points, read.activities)
@@ -245,7 +268,8 @@ extension RoadToKML {
                     throw InputError("[Errno 2] No such file or directory: \(AliasEngine.pyRepr(p))")
                 }
             }
-            let read = try Tracks.readPoints(files, dateSpec: o.date, log: { [unowned self] in self.log($0) })
+            let read = try Tracks.readPoints(files, dateSpec: o.date, recordings: o.recordings.map { recordingSource($0) },
+                                             log: { [unowned self] in self.log($0) })
             if o.line || o.lineOnly {
                 let lineOutput = try writeLine(o, read, photos)
                 if o.lineOnly {

@@ -136,6 +136,7 @@ final class DailyRoads: ObservableObject {
         form.day = Self.date(day)
         form.shape.output = name
         form.line = false        // the recording's own KML is already its line
+        form.recordings = false  // the recording is the file being mapped
         if form.modes.isEmpty { form.drive = true; form.walk = true; form.bike = true; form.other = true }
         let (argv, problems) = form.build()
         guard problems.isEmpty else {
