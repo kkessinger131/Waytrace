@@ -5,7 +5,9 @@ import UIKit
 struct ContentView: View {
     @EnvironmentObject private var recorder: LocationRecorder
     @State private var sessions: [TrackSession] = []
-    @State private var pendingDelete: IndexSet?
+    @State private var pendingDelete: TrackSession?
+    @State private var exporting: TrackSession?
+    @StateObject private var summaries = SummaryCache()
     @State private var showSettings = false
     @State private var showExportAll = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
@@ -44,11 +46,31 @@ struct ContentView: View {
                     ForEach(sessions) { session in
                         let active = recorder.isRecording && session.name == recorder.sessionName
                         NavigationLink(value: session) {
-                            SessionRow(session: session, isActive: active)
+                            SessionRow(session: session, isActive: active, summary: summaries.byID[session.id]?.summary)
                         }
-                        .deleteDisabled(active)
+                        .swipeActions(edge: .leading) {
+                            Button { exporting = session } label: { Label("Export", systemImage: "square.and.arrow.up") }
+                                .tint(.blue)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            if !active {
+                                // Not role: .destructive, which would take the row away before
+                                // the question is answered.
+                                Button { pendingDelete = session } label: { Label("Delete", systemImage: "trash") }
+                                    .tint(.red)
+                            }
+                        }
+                        // On the row itself, so the question appears beside it.
+                        .confirmationDialog(deleteTitle(session),
+                                            isPresented: Binding(get: { pendingDelete == session },
+                                                                 set: { if !$0 { pendingDelete = nil } }),
+                                            titleVisibility: .visible) {
+                            Button("Delete", role: .destructive) { delete(session) }
+                            Button("Cancel", role: .cancel) { pendingDelete = nil }
+                        } message: {
+                            Text("Its points are removed from this iPhone. Files you've already exported or made with Road to KML aren't affected. This can't be undone.")
+                        }
                     }
-                    .onDelete { pendingDelete = $0 }
                 }
             }
             .navigationTitle("Waytrace")
@@ -78,43 +100,58 @@ struct ContentView: View {
             .sheet(isPresented: $showExportAll) {
                 ExportSheet(sessions: sessions, title: "All recordings", baseName: "waytrace_all")
             }
+            .sheet(item: $exporting) { s in
+                ExportSheet(sessions: [s], title: s.name, baseName: s.name)
+            }
             .task(id: recorder.libraryRevision) { reload() }
             .refreshable { reload() }
-            .confirmationDialog(deleteTitle, isPresented: Binding(get: { pendingDelete != nil },
-                                                                  set: { if !$0 { pendingDelete = nil } }),
-                                titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    if let offsets = pendingDelete { delete(at: offsets) }
-                    pendingDelete = nil
-                }
-                Button("Cancel", role: .cancel) { pendingDelete = nil }
-            } message: {
-                Text("Its points are removed from this iPhone. Files you've already exported or made with Road to KML aren't affected. This can't be undone.")
-            }
         }
     }
 
     private func reload() {
         sessions = TrackStore.shared.sessions()
+        summaries.fill(sessions.filter { !(recorder.isRecording && $0.name == recorder.sessionName) })
     }
 
-    private var deleteTitle: String {
-        guard let offsets = pendingDelete else { return "Delete recording?" }
-        let picked = offsets.filter { $0 < sessions.count }.map { sessions[$0] }
-        if picked.count == 1, let s = picked.first {
-            let when = s.startDate?.formatted(date: .abbreviated, time: .shortened) ?? s.name
-            return "Delete the recording from \(when)?"
-        }
-        return "Delete \(picked.count) recordings?"
+    private func deleteTitle(_ s: TrackSession) -> String {
+        let when = s.startDate?.formatted(date: .abbreviated, time: .shortened) ?? s.name
+        return "Delete the recording from \(when)?"
     }
 
-    private func delete(at offsets: IndexSet) {
-        for index in offsets {
-            let session = sessions[index]
-            if recorder.isRecording && session.name == recorder.sessionName { continue }
-            try? TrackStore.shared.delete(session)
+    private func delete(_ session: TrackSession) {
+        pendingDelete = nil
+        if recorder.isRecording && session.name == recorder.sessionName { return }
+        try? TrackStore.shared.delete(session)
+        withAnimation { reload() }
+    }
+}
+
+/// Each recording's duration and distance, read in the background and kept for as long as
+/// its file doesn't change.
+@MainActor
+private final class SummaryCache: ObservableObject {
+    struct Entry { let size: Int64?; let summary: RecordingSummary }
+    @Published private(set) var byID: [String: Entry] = [:]
+    private var working: Set<String> = []
+
+    func fill(_ sessions: [TrackSession]) {
+        let todo = sessions.compactMap { s -> (TrackSession, Int64?)? in
+            let size = s.fileSize
+            if byID[s.id]?.size == size || working.contains(s.id) { return nil }
+            return (s, size)
         }
-        reload()
+        guard !todo.isEmpty else { return }
+        todo.forEach { working.insert($0.0.id) }
+        Task {
+            for (s, size) in todo {
+                let url = s.url
+                let summary = await Task.detached(priority: .utility) {
+                    RecordingSummary(points: TrackStore.shared.loadPoints(from: url))
+                }.value
+                working.remove(s.id)
+                if let summary { byID[s.id] = Entry(size: size, summary: summary) }
+            }
+        }
     }
 }
 
@@ -122,6 +159,8 @@ struct ContentView: View {
 private struct ControlBar: View {
     @EnvironmentObject private var recorder: LocationRecorder
     @State private var confirmStop = false
+    @State private var started = 0
+    @State private var stopped = 0
 
     private var stopMessage: String {
         var parts: [String] = []
@@ -136,6 +175,7 @@ private struct ControlBar: View {
         HStack(spacing: 12) {
             Button {
                 recorder.record()
+                started += 1
             } label: {
                 Label("RECORD", systemImage: "record.circle")
                     .frame(maxWidth: .infinity)
@@ -158,12 +198,14 @@ private struct ControlBar: View {
                 if recorder.stopRequested { confirmStop = true; recorder.stopRequested = false }
             }
             .confirmationDialog("Stop recording?", isPresented: $confirmStop, titleVisibility: .visible) {
-                Button("Stop recording", role: .destructive) { recorder.stop() }
+                Button("Stop recording", role: .destructive) { recorder.stop(); stopped += 1 }
                 Button("Keep recording", role: .cancel) {}
             } message: {
                 Text(stopMessage)
             }
         }
+        .sensoryFeedback(.start, trigger: started)
+        .sensoryFeedback(.stop, trigger: stopped)
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
         .font(.headline)
@@ -288,12 +330,22 @@ private struct StatusView: View {
 private struct SessionRow: View {
     let session: TrackSession
     let isActive: Bool
+    let summary: RecordingSummary?
+
+    private var detail: String {
+        if isActive { return "Recording…" }
+        let size = Fmt.fileSize(session.fileSize)
+        guard let s = summary else { return size }
+        let what = s.points < 2 ? "\(s.points) point" : "\(Fmt.duration(s.duration)) · \(Fmt.distance(s.distance))"
+        return size.isEmpty ? what : "\(what) · \(size)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
-            Text(isActive ? "Recording…" : Fmt.fileSize(session.fileSize))
+            Text(detail)
                 .font(.caption)
+                .monospacedDigit()
                 .foregroundStyle(isActive ? Color.red : Color.secondary)
         }
     }

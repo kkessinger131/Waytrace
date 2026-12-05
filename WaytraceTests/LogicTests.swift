@@ -554,3 +554,16 @@ final class PhotoPathTests: XCTestCase {
         XCTAssertFalse(one.contains("LineString"), "one photo: a marker, no line")
     }
 }
+
+final class RecordingSummaryTests: XCTestCase {
+    func testDurationAndDistance() throws {
+        // Three points 0.001° of latitude (about 111 m) apart, an hour and a half end to end.
+        let pts = [0.0, 1, 2].map { i in pt(i * 2700, 38.9 + i * 0.001, -77.0) }
+        let s = try XCTUnwrap(RecordingSummary(points: pts))
+        XCTAssertEqual(s.duration, 5400)
+        XCTAssertEqual(s.distance, Geo.length(pts))
+        XCTAssertEqual(s.distance, 222, accuracy: 2)
+        XCTAssertEqual(s.points, 3)
+        XCTAssertNil(RecordingSummary(points: []), "an empty recording has nothing to say")
+    }
+}

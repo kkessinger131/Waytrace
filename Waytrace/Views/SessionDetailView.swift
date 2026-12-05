@@ -14,6 +14,8 @@ struct SessionDetailView: View {
     @ObservedObject private var roads = RoadJobs.shared
 
     private var isActive: Bool { recorder.isRecording && session.name == recorder.sessionName }
+    /// The recording in progress shows its points as they come in.
+    private var shown: [TrackPoint] { isActive ? recorder.points : points }
 
     /// Run road_to_kml --track on this recording (as Takeout Records.json, which keeps the
     /// accuracy and walking/driving label of every point), with the Roads tab's options.
@@ -41,18 +43,18 @@ struct SessionDetailView: View {
 
     var body: some View {
         List {
-            if loaded && !points.isEmpty {
+            if loaded && !shown.isEmpty {
                 Section {
                     Map(initialPosition: .automatic) {
-                        ForEach(TrackLine.lines(from: points)) { line in
+                        ForEach(TrackLine.lines(from: shown)) { line in
                             MapPolyline(coordinates: line.coordinates)
                                 .stroke(.red, lineWidth: 4)
                         }
-                        if let first = points.first {
+                        if let first = shown.first {
                             Marker("Start", systemImage: "flag", coordinate: first.coordinate)
                                 .tint(.green)
                         }
-                        if points.count > 1, let last = points.last {
+                        if shown.count > 1, let last = shown.last {
                             Marker("End", systemImage: "flag.checkered", coordinate: last.coordinate)
                                 .tint(.red)
                         }
@@ -64,14 +66,14 @@ struct SessionDetailView: View {
             }
 
             Section("Summary") {
-                if let first = points.first, let last = points.last {
+                if let first = shown.first, let last = shown.last {
                     LabeledContent("Start", value: first.time.formatted(date: .abbreviated, time: .standard))
                     LabeledContent("End", value: last.time.formatted(date: .abbreviated, time: .standard))
                     LabeledContent("Duration", value: Duration.seconds(last.time.timeIntervalSince(first.time))
                         .formatted(.time(pattern: .hourMinuteSecond)))
-                    LabeledContent("Distance", value: Fmt.distance(Geo.length(points)))
-                    LabeledContent("Points", value: "\(points.count)")
-                    let resumes = Set(points.map(\.segment)).count - 1
+                    LabeledContent("Distance", value: Fmt.distance(Geo.length(shown)))
+                    LabeledContent("Points", value: "\(shown.count)")
+                    let resumes = Set(shown.map(\.segment)).count - 1
                     if resumes > 0 {
                         LabeledContent("Interruptions", value: "\(resumes)")
                     }
@@ -80,6 +82,8 @@ struct SessionDetailView: View {
                     }
                 } else if loaded {
                     Text("No points in this recording.").foregroundStyle(.secondary)
+                } else {
+                    ProgressView()
                 }
             }
 
@@ -125,7 +129,7 @@ struct SessionDetailView: View {
                 } label: {
                     Label("Export…", systemImage: "square.and.arrow.up")
                 }
-                .disabled(points.isEmpty)
+                .disabled(shown.isEmpty)
 
                 if canFillActivity {
                     Button {
@@ -138,7 +142,7 @@ struct SessionDetailView: View {
                 Button(action: mapRoads) {
                     Label("Map roads traveled", systemImage: "road.lanes")
                 }
-                .disabled(points.count < 2 || roads.isRunning || isActive)
+                .disabled(shown.count < 2 || roads.isRunning || isActive)
             } footer: {
                 if let roadsMessage {
                     Text(roadsMessage).foregroundStyle(.orange)
@@ -147,7 +151,7 @@ struct SessionDetailView: View {
                 }
             }
         }
-        .navigationTitle(session.startDate?.formatted(date: .abbreviated, time: .omitted) ?? session.name)
+        .navigationTitle(session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showExport) {
             ExportSheet(sessions: [session], title: session.name, baseName: session.name)
@@ -156,8 +160,12 @@ struct SessionDetailView: View {
             if let job = roads.current { RunView(job: job) }
         }
         .task(id: recorder.libraryRevision) {
-            points = TrackStore.shared.loadPoints(from: session.url)
-            log = RecordingLog.load(for: session.url)
+            let url = session.url
+            let read = await Task.detached(priority: .userInitiated) {
+                (TrackStore.shared.loadPoints(from: url), RecordingLog.load(for: url))
+            }.value
+            points = read.0
+            log = read.1
             loaded = true
         }
     }
@@ -207,7 +215,7 @@ struct SessionDetailView: View {
     }
 
     private var activitySummary: String? {
-        let labels = points.compactMap(\.activity)
+        let labels = shown.compactMap(\.activity)
         guard !labels.isEmpty else { return nil }
         let counts = Dictionary(grouping: labels, by: { $0 }).mapValues(\.count)
         return counts
@@ -219,9 +227,9 @@ struct SessionDetailView: View {
     /// Core Motion only keeps a week of history.
     private var canFillActivity: Bool {
         guard MotionAnnotator.isAvailable,
-              let last = points.last?.time,
+              let last = shown.last?.time,
               Date().timeIntervalSince(last) < 7 * 24 * 3600,
               !(recorder.isRecording && session.name == recorder.sessionName) else { return false }
-        return points.contains { $0.activity == nil }
+        return shown.contains { $0.activity == nil }
     }
 }

@@ -70,6 +70,7 @@
 				Logic/PhotoPath.swift,
 				Logic/PhotoPlacer.swift,
 				Logic/RecordingLog.swift,
+				Logic/RecordingSummary.swift,
 				Logic/RunSummary.swift,
 				Logic/SigningInfo.swift,
 				Logic/StillnessDetector.swift,

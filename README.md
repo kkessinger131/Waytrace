@@ -136,12 +136,19 @@ once, and any other value you chose is kept.)
 Your files are in the **Files** app under On My iPhone › Waytrace:
 `Tracks/` holds the recordings and `Exports/` the latest exports.
 
+**The Recordings list** shows each recording's start, how long it ran, how far
+it went and its file size (worked out in the background the first time the
+list shows it). Swipe a recording right to export it, or left to delete it;
+the question about deleting appears beside that recording. The recording in
+progress can't be deleted, and its own screen updates as points come in. RECORD
+and STOP give a tap you can feel.
+
 ---
 
 ## Exports
 
-Open a recording and tap **Export…**, or use **Export all** (top left) for
-every recording combined.
+Open a recording and tap **Export…** (or swipe it right in the list), or use
+**Export all** (top left) for every recording combined.
 
 | Format | Use it for |
 |---|---|
@@ -275,6 +282,7 @@ many it will delete and asks first; a recording in progress is never touched.
 Older recordings that aren't fully in the backup yet are counted, so you can
 press **Back up now** and try again. (Recordings made before logs were backed
 up count as not fully backed up until the next backup copies their logs.)
+**Stop backing up** asks first; what's already in the folder stays there.
 
 ## Gaps, battery and the battery saver log
 

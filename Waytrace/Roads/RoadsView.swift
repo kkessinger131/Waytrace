@@ -107,13 +107,6 @@ struct RoadsView: View {
                           allowsMultipleSelection: importKind == .track) { result in
                 imported(result)
             }
-            .confirmationDialog("Remove all \(forms.batch.count) row(s) from the batch?", isPresented: $confirmClear,
-                                titleVisibility: .visible) {
-                Button("Remove all", role: .destructive) {
-                    forms.batch = []
-                    forms.editing = nil
-                }
-            }
         }
     }
 
@@ -701,6 +694,13 @@ struct BatchSections: View {
             }
             if !forms.batch.isEmpty {
                 Button(role: .destructive) { confirmClear = true } label: { Label("Clear all", systemImage: "trash") }
+                    .confirmationDialog("Remove all \(forms.batch.count) row(s) from the batch?", isPresented: $confirmClear,
+                                        titleVisibility: .visible) {
+                        Button("Remove all", role: .destructive) {
+                            forms.batch = []
+                            forms.editing = nil
+                        }
+                    }
             }
         }
 

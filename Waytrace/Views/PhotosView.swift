@@ -84,10 +84,10 @@ struct PhotosView: View {
             .pickerStyle(.segmented)
             switch span {
             case .day:
-                DatePicker("Day", selection: $day, displayedComponents: .date)
+                DatePicker("Day", selection: $day, in: ...Date(), displayedComponents: .date)
             case .range:
-                DatePicker("First day", selection: $from, displayedComponents: .date)
-                DatePicker("Last day", selection: $to, displayedComponents: .date)
+                DatePicker("First day", selection: $from, in: ...Date(), displayedComponents: .date)
+                DatePicker("Last day", selection: $to, in: ...Date(), displayedComponents: .date)
             case .all:
                 EmptyView()
             }

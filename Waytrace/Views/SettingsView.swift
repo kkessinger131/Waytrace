@@ -19,6 +19,7 @@ struct SettingsView: View {
     @State private var cleanup: (delete: [TrackSession], notBackedUp: [String])?
     @State private var confirmCleanup = false
     @State private var cleanupNote: String?
+    @State private var confirmForget = false
 
     private let accuracyChoices: [Double] = [10, 20, 30, 40, 50, 65, 100, 200]
 
@@ -95,10 +96,26 @@ struct SettingsView: View {
                             Text(r).font(.footnote).foregroundStyle(.secondary)
                         }
                         Button("Delete backed-up recordings…", role: .destructive) { planCleanup() }
+                            .confirmationDialog(cleanupTitle, isPresented: $confirmCleanup, titleVisibility: .visible) {
+                                Button("Delete \(cleanup?.delete.count ?? 0) from this iPhone", role: .destructive) {
+                                    if let list = cleanup?.delete { backup.deleteBackedUp(list) }
+                                    cleanup = nil
+                                    cleanupNote = nil
+                                }
+                                Button("Cancel", role: .cancel) { cleanup = nil }
+                            } message: {
+                                Text(cleanupMessage)
+                            }
                         if let cleanupNote {
                             Text(cleanupNote).font(.footnote).foregroundStyle(.secondary)
                         }
-                        Button("Stop backing up", role: .destructive) { backup.forgetFolder() }
+                        Button("Stop backing up", role: .destructive) { confirmForget = true }
+                            .confirmationDialog("Stop backing up to \(backup.folderName ?? "this folder")?",
+                                                isPresented: $confirmForget, titleVisibility: .visible) {
+                                Button("Stop backing up", role: .destructive) { backup.forgetFolder() }
+                            } message: {
+                                Text("What's already in the folder stays there. Recordings and road maps aren't copied anywhere until you choose a folder again.")
+                            }
                     }
                 } header: {
                     Text("Backup")
@@ -161,16 +178,6 @@ struct SettingsView: View {
                 if case .success(let url) = result { backup.setFolder(url) }
             }
             .task { await notifier.refreshStatus() }
-            .confirmationDialog(cleanupTitle, isPresented: $confirmCleanup, titleVisibility: .visible) {
-                Button("Delete \(cleanup?.delete.count ?? 0) from this iPhone", role: .destructive) {
-                    if let list = cleanup?.delete { backup.deleteBackedUp(list) }
-                    cleanup = nil
-                    cleanupNote = nil
-                }
-                Button("Cancel", role: .cancel) { cleanup = nil }
-            } message: {
-                Text(cleanupMessage)
-            }
         }
     }
 
