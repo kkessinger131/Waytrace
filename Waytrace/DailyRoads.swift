@@ -164,7 +164,6 @@ final class DailyRoads: ObservableObject {
             plan.finished(entry.id)
             try? FileManager.default.removeItem(at: input)
             note("Saved \(name).")
-            addPhotos(day: entry.day, recording: recording, name: name)
         case .failed where (job.errorLine ?? "").contains("No trips found"):
             // Nothing to map (only standing still, or only trip types switched off).
             plan.finished(entry.id)
@@ -186,39 +185,6 @@ final class DailyRoads: ObservableObject {
         }
         save()
         kick()
-    }
-
-    /// Adds a Photos folder to the recording's roads file: every photo and video taken during
-    /// it that day, named by file (IMG_1234), at its own location, or on the recording
-    /// between the points just before and after it when it has none.
-    private func addPhotos(day: String, recording: String, name: String) {
-        let url = RoadJobs.shared.outputDirectory.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let mine = points(of: recording, on: day)
-        Task {
-            var access = PhotoLibrary.currentAccess
-            if access == nil, UIApplication.shared.applicationState == .active {
-                access = await PhotoLibrary.requestAccess()
-            }
-            guard access == .allowed || access == .limited else {
-                note("Saved \(name); no photo markers, because Waytrace can't see your photos (Settings › Privacy & Security › Photos).")
-                return
-            }
-            let result = await Task.detached(priority: .utility) { () -> String? in
-                guard let w = PhotoPlacer.window(mine) else { return "no photos taken during the recording" }
-                let photos = PhotoLibrary.items(from: w.lowerBound, to: w.upperBound)
-                let markers = PhotoPlacer.place(photos, onEach: [mine]).markers
-                guard !markers.isEmpty else { return "no photos taken during the recording" }
-                guard let text = try? String(contentsOf: url, encoding: .utf8),
-                      let out = Exporter.addingFolder(Exporter.dailyPhotoFolder(markers, points: mine), to: text)
-                else { return "couldn't add the photo markers" }
-                do { try out.write(to: url, atomically: true, encoding: .utf8) } catch { return "couldn't add the photo markers" }
-                return "\(markers.count) photo marker(s)"
-            }.value
-            note("Saved \(name) with \(result ?? "photos").")
-            RoadJobs.shared.refreshFiles()
-            Backup.shared.backUp(reason: "photo markers added")
-        }
     }
 
     private func note(_ s: String) {

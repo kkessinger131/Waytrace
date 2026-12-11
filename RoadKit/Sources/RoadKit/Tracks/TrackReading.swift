@@ -259,6 +259,51 @@ public enum Tracks {
         }
     }
 
+    /// _waytrace_kml_fixes: the point placemarks of a KML in a Waytrace recording's layout
+    /// (styleUrl #fix, with a time): the app's recording KMLs, and road_to_kml's line KMLs.
+    static func waytraceKMLFixes(_ root: MiniXMLNode) -> [(when: String, coords: String, data: [String: String])] {
+        var out: [(when: String, coords: String, data: [String: String])] = []
+        for pm in root.iter() where pm.local == "Placemark" {
+            var style: String?, when: String?, coords: String?
+            var data: [String: String] = [:]
+            for c in pm.iter() {
+                switch c.local {
+                case "styleUrl": style = Py.strip(c.text)
+                case "when": when = c.text
+                case "coordinates": coords = c.text
+                case "Data":
+                    let v = c.children.first { $0.local == "value" }
+                    data[c.get("name") ?? ""] = v.map { Py.strip($0.text) } ?? ""
+                default: break
+                }
+            }
+            let t = when ?? data["time_utc"]
+            if style == "#fix", let coords, !coords.isEmpty, let t, !t.isEmpty { out.append((t, coords, data)) }
+        }
+        return out
+    }
+
+    /// _read_waytrace_kml: a Waytrace recording's KML (what the backup keeps), read like the
+    /// recording's CSV: every point, the hidden stationary ones too. Activity types
+    /// road_to_kml itself wrote (a line KML) are kept as they are.
+    static func readWaytraceKML(_ fixes: [(when: String, coords: String, data: [String: String])], _ r: inout Read, maxAcc: Double) {
+        var raw: [(t: Stamp, lat: Double, lon: Double, acc: Double?, act: String)] = []
+        for f in fixes {
+            let parts = Py.strip(f.coords).split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            guard let t = parseTime(f.when), parts.count >= 2,
+                  let lon = RoadWidths.pyFloat(parts[0]), let lat = RoadWidths.pyFloat(parts[1]),
+                  lat.isFinite, lon.isFinite else { continue }
+            raw.append((t, lat, lon, RoadWidths.pyFloat(f.data["horizontal_accuracy_m"] ?? ""), f.data["activity"] ?? ""))
+        }
+        raw = stableSorted(raw) { $0.t < $1.t }
+        for (x, wmode) in zip(raw, waytraceModes(raw.map(\.act))) {
+            var mode = wmode
+            if mode == nil, !x.act.isEmpty, waytraceModeNames[x.act] == nil, TrackRules.category(x.act) != nil { mode = x.act }
+            if let acc = x.acc, acc > maxAcc { continue }
+            r.add(x.t, (lat: x.lat, lon: x.lon), acc: x.acc, mode: mode)
+        }
+    }
+
     static func readSemanticHistory(_ objs: [Any], _ r: inout Read) {
         for case let o as [String: Any] in objs {
             if let seg = o["activitySegment"] as? [String: Any], !seg.isEmpty {
@@ -363,6 +408,11 @@ public enum Tracks {
             if root.local == "gpx" {
                 readGPX(root, path, &r)
                 return (r, "GPX")
+            }
+            let fixes = waytraceKMLFixes(root)
+            if !fixes.isEmpty {
+                readWaytraceKML(fixes, &r, maxAcc: maxAcc)
+                return (r, "Waytrace recording")
             }
             readKML(root, path, &r)
             return (r, "KML")

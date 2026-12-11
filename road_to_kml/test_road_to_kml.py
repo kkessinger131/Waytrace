@@ -1491,6 +1491,52 @@ def write_recording(path, points, start=T_DAY):
     return path
 
 
+def write_recording_kml(path, points, start=T_DAY, photo=True):
+    """A Waytrace recording's KML, laid out like the app's (Exporter.kml): the line, the
+    points in time order, the stationary ones in a hidden folder, a photo and a gap.
+    points are (seconds after start, lat, lon[, accuracy[, activity]])."""
+    def fix(p, visible):
+        secs, lat, lon = p[:3]
+        acc = p[3] if len(p) > 3 else 5.0
+        act = p[4] if len(p) > 4 else "automotive"
+        t = (start + timedelta(seconds=secs)).astimezone(timezone.utc)
+        data = [("time_local", (start + timedelta(seconds=secs)).isoformat()),
+                ("time_utc", f"{t:%Y-%m-%dT%H:%M:%S}.000Z"), ("latitude", f"{lat:.7f}"), ("longitude", f"{lon:.7f}"),
+                ("horizontal_accuracy_m", f"{acc:.1f}"), ("altitude_m", "120.0")]
+        if act:
+            data.append(("activity", act))
+        data.append(("segment", "0"))
+        return (f"<Placemark><name>{t:%H:%M:%S}</name>" + ("" if visible else "<visibility>0</visibility>")
+                + f"<TimeStamp><when>{t:%Y-%m-%dT%H:%M:%S}.000Z</when></TimeStamp><styleUrl>#fix</styleUrl><ExtendedData>"
+                + "".join(f'<Data name="{k}"><value>{v}</value></Data>' for k, v in data)
+                + f"</ExtendedData><Point><coordinates>{lon:.7f},{lat:.7f}</coordinates></Point></Placemark>")
+    moving = [p for p in points if (p[4] if len(p) > 4 else "automotive") != "stationary"]
+    still = [p for p in points if (p[4] if len(p) > 4 else "automotive") == "stationary"]
+    t0 = start.astimezone(timezone.utc)
+    x = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2">', "<Document>",
+         f"<name>{os.path.splitext(os.path.basename(path))[0]}</name>",
+         '<Style id="track"><LineStyle><color>ff0000ff</color><width>4</width></LineStyle></Style>',
+         '<Style id="fix"><IconStyle><scale>0.6</scale></IconStyle></Style>', "<Folder>", "<name>track</name>",
+         "<Placemark><name>Track</name><styleUrl>#track</styleUrl><LineString><coordinates>"
+         + " ".join(f"{p[2]:.7f},{p[1]:.7f}" for p in moving) + "</coordinates></LineString></Placemark>",
+         "<Folder>", "<name>Points and photos (1 photo)</name>"]
+    x += [fix(p, True) for p in moving]
+    if photo:
+        lat, lon = moving[0][1], moving[0][2]
+        x.append(f"<Placemark><name>IMG_0001</name><TimeStamp><when>{t0:%Y-%m-%dT%H:%M:%S}.500Z</when></TimeStamp>"
+                 f'<styleUrl>#wtPhoto</styleUrl><ExtendedData><Data name="time_utc"><value>{t0:%Y-%m-%dT%H:%M:%S}.500Z</value></Data>'
+                 f"</ExtendedData><Point><coordinates>{lon + 0.01:.7f},{lat:.7f}</coordinates></Point></Placemark>")
+    x += ["</Folder>", "<Folder>", "<name>Stationary (hidden)</name>", "<visibility>0</visibility>"]
+    x += [fix(p, False) for p in still]
+    x += ["</Folder>", "<Folder>", "<name>Gaps (1)</name>",
+          f'<Placemark><name>Gap</name><TimeSpan><begin>{t0:%Y-%m-%dT%H:%M:%S}.000Z</begin></TimeSpan><styleUrl>#gap</styleUrl>'
+          f"<LineString><coordinates>0,0 1,1</coordinates></LineString></Placemark>", "</Folder>",
+          "</Folder>", "</Document>", "</kml>"]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(x) + "\n")
+    return path
+
+
 def drive_along(cells, start_s, step_m=20.0, secs_per_point=2):
     """Dense recording points along grid cells, one every step_m."""
     return [(start_s + secs_per_point * i, lat, lon) for i, (lat, lon) in enumerate(walk_points(cells, step_m))]
@@ -1508,6 +1554,32 @@ class RecordingTests(TempDirTest):
         self.assertEqual(pts[0].t, T_DAY)
         self.assertEqual(pts[0].acc, 5.0)
 
+    def test_reading_a_recording_kml(self):
+        """The backup keeps only a recording's KML: read it like the CSV, the hidden
+        stationary points too, and not its photos or gaps."""
+        rows = [(0, *ll(0, 0)), (10, *ll(0, 0.2), 5.0, "stationary"), (20, *ll(0, 0.4)),
+                (30, *ll(0, 0.6), 80.0), (40, *ll(0, 0.8), 5.0, "walking"), (50, *ll(0, 1), 5.0, "")]
+        write_recording_kml("2026-10-30_09-00-00.kml", rows)
+        write_recording("2026-10-30_09-00-00.csv", rows)
+        pts, _, _, kind = rt.read_track_file("2026-10-30_09-00-00.kml")
+        self.assertEqual(kind, "Waytrace recording")
+        self.assertEqual([p.mode for p in pts], ["IN_VEHICLE", "IN_VEHICLE", "IN_VEHICLE", "WALKING", None])
+        self.assertEqual([p.t for p in pts], [p.t for p in rt.read_track_file("2026-10-30_09-00-00.csv")[0]])
+        self.assertEqual((pts[0].t, pts[0].acc, pts[1].lat), (T_DAY, 5.0, round(ll(0, 0.2)[0], 7)))
+        # road_to_kml's own line KML reads the same way, keeping its activity types
+        trip = [rt.TrackPoint(T_DAY + timedelta(seconds=30 * i), *ll(0, i), 8.0, "IN_PASSENGER_VEHICLE", "x")
+                for i in range(3)]
+        text, _, _ = rt.line_kml("Line", "x", trip)
+        with open("line.kml", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        pts, _, _, kind = rt.read_track_file("line.kml")
+        self.assertEqual((kind, len(pts), pts[0].mode, pts[2].t), ("Waytrace recording", 3, "IN_PASSENGER_VEHICLE",
+                                                                   T_DAY + timedelta(seconds=60)))
+        with open("plain.kml", "w", encoding="utf-8") as fh:            # other KMLs: as before
+            fh.write('<kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><LineString><coordinates>'
+                     "-77.07,38.93 -77.06,38.94</coordinates></LineString></Placemark></kml>")
+        self.assertEqual(rt.read_track_file("plain.kml")[3], "KML")
+
     def test_picking_recordings_by_date(self):
         os.makedirs("recs")
         for name in ("2026-10-28_08-00-00.csv", "2026-10-29_22-00-00.csv", "2026-10-30_12-00-00.csv",
@@ -1521,6 +1593,14 @@ class RecordingTests(TempDirTest):
         self.assertEqual(looked, 4)
         with self.assertRaises(ValueError):
             rt.recording_files(["nowhere"], None, None)
+        # The backup keeps KMLs: a KML is read where there's no CSV of the same name;
+        # other KMLs in the folder (road maps) aren't.
+        write_recording_kml("recs/2026-10-30_12-00-00.kml", [(0, *ll(0, 0)), (60, *ll(0, 1))])
+        write_recording_kml("recs/2026-10-31_08-00-00.KML", [(0, *ll(0, 0)), (60, *ll(0, 1))])
+        write_recording_kml("recs/roads_2026-10-30_12-00-00.kml", [(0, *ll(0, 0)), (60, *ll(0, 1))])
+        files, looked = rt.recording_files(["recs"], date(2026, 10, 31), date(2026, 10, 31))
+        self.assertEqual([os.path.basename(f) for f in files], ["2026-10-30_12-00-00.csv", "2026-10-31_08-00-00.KML"])
+        self.assertEqual(looked, 5)
 
     def timeline_and_recording(self):
         """Timeline: four sparse points down the middle of the grid, 09:00-09:06, where
@@ -1553,6 +1633,21 @@ class RecordingTests(TempDirTest):
         g = read_kml(path)
         self.assertTrue(g.contains(at(2, 2)), "Wisconsin, from the recording")
         self.assertFalse(g.contains(at(2, 3)), "not Connecticut")
+
+    def test_recording_kmls_work_the_same(self):
+        """The same recording as a KML (all the backup keeps of it) gives the same result."""
+        self.timeline_and_recording()
+        n = len(rt.read_track_file("recs/2026-10-30_09-01-30.csv")[0])
+        for name in ("2026-10-30_09-01-30", "2026-10-29_07-00-00"):
+            pts, _, _, _ = rt.read_track_file(f"recs/{name}.csv")
+            rows = [((p.t - T_DAY).total_seconds(), p.lat, p.lon) for p in pts]
+            write_recording_kml(f"recs/{name}.kml", rows, photo=False)
+            os.remove(f"recs/{name}.csv")
+        log = []
+        rt.read_points(["Timeline.json"], "2026-10-30", log=log.append, recordings=["recs"])
+        self.assertIn("  Recordings: 1 of 2 have points on these dates.", log)
+        self.assertIn(f"  2026-10-30_09-01-30.kml: Waytrace recording, {n} point(s)", log)
+        self.assertIn("  Recordings cover 3 min; 2 point(s) from the other files in that time left out.", log)
 
     def test_recordings_on_the_line(self):
         self.timeline_and_recording()

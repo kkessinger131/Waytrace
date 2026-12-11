@@ -445,48 +445,38 @@ final class PhotoListTests: XCTestCase {
 
 final class CleanupTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
-    private func rec(_ name: String, daysAgo: Double, kml: Bool = true) -> Cleanup.Local {
-        var files = ["\(name).csv": 1000]
-        if kml { files["\(name).kml"] = 5000 }
-        return Cleanup.Local(name: name, ended: now.addingTimeInterval(-daysAgo * 86400), files: files)
+    private func rec(_ name: String, daysAgo: Double, kml: Int? = 5000) -> Cleanup.Local {
+        Cleanup.Local(name: name, ended: now.addingTimeInterval(-daysAgo * 86400), kmlSize: kml)
     }
 
-    func testOnlyOldBackedUpRecordingsGo() {
+    func testOnlyOldRecordingsWithTheirKMLBackedUpGo() {
         let backup: [String: Cleanup.Backed] = [
-            "a.csv": .init(size: 1000, uploaded: true), "a.kml": .init(size: 5000, uploaded: true),
-            "b.csv": .init(size: 1000), "b.kml": .init(size: 4000),                       // KML changed since
-            "c.csv": .init(size: nil, inCloudOnly: true), "c.kml": .init(size: nil, inCloudOnly: true),
-            "d.csv": .init(size: 1000, uploaded: false), "d.kml": .init(size: 5000),       // not uploaded yet
-            "e.csv": .init(size: 1000),
+            "a.kml": .init(size: 5000, uploaded: true),
+            "b.kml": .init(size: 4000),                       // KML changed since
+            "c.kml": .init(size: nil, inCloudOnly: true),
+            "d.kml": .init(size: 5000, uploaded: false),      // not uploaded yet
+            "e.csv": .init(size: 1000),                       // a CSV from an older backup isn't enough
         ]
         XCTAssertEqual(Cleanup.check(rec("a", daysAgo: 8), backup: backup, active: nil, now: now), .delete)
         XCTAssertEqual(Cleanup.check(rec("a", daysAgo: 6.9), backup: backup, active: nil, now: now), .tooNew)
         XCTAssertEqual(Cleanup.check(rec("a", daysAgo: 8), backup: backup, active: "a", now: now), .recording)
         XCTAssertEqual(Cleanup.check(rec("b", daysAgo: 8), backup: backup, active: nil, now: now), .notBackedUp("b.kml"))
         XCTAssertEqual(Cleanup.check(rec("c", daysAgo: 8), backup: backup, active: nil, now: now), .delete, "kept in iCloud only")
-        XCTAssertEqual(Cleanup.check(rec("d", daysAgo: 8), backup: backup, active: nil, now: now), .notBackedUp("d.csv"))
+        XCTAssertEqual(Cleanup.check(rec("d", daysAgo: 8), backup: backup, active: nil, now: now), .notBackedUp("d.kml"))
         XCTAssertEqual(Cleanup.check(rec("e", daysAgo: 8), backup: backup, active: nil, now: now), .notBackedUp("e.kml"))
-        XCTAssertEqual(Cleanup.check(rec("e", daysAgo: 8, kml: false), backup: backup, active: nil, now: now), .delete,
-                       "no KML on the phone: the CSV is enough")
-        XCTAssertEqual(Cleanup.check(rec("z", daysAgo: 30), backup: backup, active: nil, now: now), .notBackedUp("z.csv"))
+        XCTAssertEqual(Cleanup.check(rec("a", daysAgo: 8, kml: nil), backup: backup, active: nil, now: now), .notBackedUp("a.kml"),
+                       "no current KML on the phone: never deleted")
+        XCTAssertEqual(Cleanup.check(rec("z", daysAgo: 30), backup: backup, active: nil, now: now), .notBackedUp("z.kml"))
     }
 
-    func testWhichFilesAreBackedUp() {
-        for name in ["2026-11-08_09-12-44.csv", "2026-11-08_09-12-44.kml", "2026-11-08_09-12-44.log.json",
-                     "roads_2026-11-08_09-12-44.KML"] {
+    func testOnlyKMLIsBackedUp() {
+        for name in ["2026-11-08_09-12-44.kml", "roads_2026-11-08_09-12-44.KML"] {
             XCTAssertTrue(Cleanup.isBackedUp(name), name)
         }
-        for name in ["Inputs", "notes.json", "2026-11-08.gpx", ".DS_Store"] {
+        for name in ["2026-11-08_09-12-44.csv", "2026-11-08_09-12-44.log.json", "Inputs", "notes.json",
+                     "2026-11-08.gpx", ".DS_Store"] {
             XCTAssertFalse(Cleanup.isBackedUp(name), name)
         }
-        let withLog = Cleanup.Local(name: "f", ended: now.addingTimeInterval(-8 * 86400),
-                                    files: ["f.csv": 1000, "f.kml": 5000, "f.log.json": 300])
-        let backup: [String: Cleanup.Backed] = ["f.csv": .init(size: 1000), "f.kml": .init(size: 5000)]
-        XCTAssertEqual(Cleanup.check(withLog, backup: backup, active: nil, now: now), .notBackedUp("f.log.json"),
-                       "a log not in the backup yet keeps the recording")
-        var all = backup
-        all["f.log.json"] = .init(size: 300)
-        XCTAssertEqual(Cleanup.check(withLog, backup: all, active: nil, now: now), .delete)
     }
 
     func testReadingTheBackupListing() {

@@ -1,23 +1,25 @@
 import Foundation
 
 /// Which recordings "Delete backed-up recordings" may take off the phone: ones that ended at
-/// least a week ago, aren't being recorded, and whose files (the CSV, and its KML and log if
-/// it has them) are all confirmed in the backup's Recordings folder.
+/// least a week ago, aren't being recorded, and whose KML is confirmed in the backup's
+/// Recordings folder. The KML holds every point (time, place, accuracy, altitude, speed,
+/// direction, activity), so it's the copy that's kept; the CSV and log aren't backed up.
 enum Cleanup {
     static let minAge: TimeInterval = 7 * 86400
 
-    /// The files the backup copies: recordings (.csv), line and road KML (.kml), and each
-    /// recording's log of gaps, GPS rests and battery (<name>.log.json).
+    /// The files the backup copies: KML only (each finished recording's line KML, and the
+    /// road maps).
     static func isBackedUp(_ fileName: String) -> Bool {
-        let lower = fileName.lowercased()
-        return lower.hasSuffix(".csv") || lower.hasSuffix(".kml") || lower.hasSuffix(".log.json")
+        fileName.lowercased().hasSuffix(".kml")
     }
 
-    /// A recording on the phone: its name, when it ended, and its files (name -> size).
+    /// A recording on the phone: its name, when it ended, and the size of its KML. `kmlSize`
+    /// is nil when it has no KML, or its KML is older than the recording (so it may not hold
+    /// all of it).
     struct Local: Equatable, Sendable {
         var name: String
         var ended: Date
-        var files: [String: Int]
+        var kmlSize: Int?
     }
 
     /// A file in the backup folder. `inCloudOnly`: iCloud keeps it in the cloud and not on
@@ -41,11 +43,9 @@ enum Cleanup {
     static func check(_ r: Local, backup: [String: Backed], active: String?, now: Date) -> Verdict {
         if r.name == active { return .recording }
         if now.timeIntervalSince(r.ended) < minAge { return .tooNew }
-        for (file, size) in r.files.sorted(by: { $0.key < $1.key }) {
-            guard let b = backup[file.lowercased()], b.uploaded != false else { return .notBackedUp(file) }
-            if b.inCloudOnly { continue }
-            if b.size != size { return .notBackedUp(file) }
-        }
+        let file = "\(r.name).kml"
+        guard let size = r.kmlSize, let b = backup[file.lowercased()], b.uploaded != false else { return .notBackedUp(file) }
+        if !b.inCloudOnly && b.size != size { return .notBackedUp(file) }
         return .delete
     }
 

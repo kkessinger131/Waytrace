@@ -126,6 +126,10 @@ JOBS = [
      "Timeline.json;recs"),
     ("recordings_photos", ["--track", "Timeline.json", "--recordings", "recs", "--photos", "photos.csv",
                            "--line-only"], "Timeline.json;recs;photos.csv"),
+    ("recording_kmls", ["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "kmlrecs", "--line"],
+     "Timeline.json;kmlrecs"),
+    ("recording_kml_track", ["--track", "kmlrecs/2026-10-30_09-01-00.kml", "--line-only", "--output", "k.kml"],
+     "kmlrecs"),
 ]
 def recordings(path):
     """A recordings folder: a Waytrace recording of the drive along Cathedral from
@@ -140,7 +144,24 @@ def recordings(path):
         fh.write("what,where\nlunch,home\n")
 
 
-MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings}
+def recording_kmls(path):
+    """The same recordings as KMLs (all the backup keeps of them), laid out like the app's:
+    with stationary points in a hidden folder, a photo and a gap. Plus a road map, which
+    isn't read, and a recording that's there as both CSV and KML (the CSV is read)."""
+    os.makedirs(path, exist_ok=True)
+    drive = T.drive_along([(0, 0), (0, 2)], 60, secs_per_point=4)
+    drive = [p + ((5.0, "stationary") if 8 <= i < 11 else ()) for i, p in enumerate(drive)]
+    T.write_recording_kml(os.path.join(path, "2026-10-30_09-01-00.kml"), drive)
+    T.write_recording_kml(os.path.join(path, "2026-10-29_07-00-00.kml"), [(0, *T.ll(5, 5)), (60, *T.ll(5, 4))],
+                          start=T.T_DAY - timedelta(days=1, hours=2))
+    later = [(1800, *T.ll(4, 3)), (1810, *T.ll(4, 3.2), 30.0, "walking"), (1820, *T.ll(4, 3.4), 60.0, "walking")]
+    T.write_recording(os.path.join(path, "2026-10-30_09-30-00.csv"), later)
+    T.write_recording_kml(os.path.join(path, "2026-10-30_09-30-00.kml"), [(1800, *T.ll(5, 5))])
+    T.write_recording_kml(os.path.join(path, "roads_2026-10-30_09-01-00.kml"), drive)
+
+
+MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
+          "kmlrecs": recording_kmls}
 
 
 def main(out_dir):

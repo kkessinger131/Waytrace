@@ -1,16 +1,15 @@
 import Foundation
 import Combine
 
-/// Copies recordings and road maps into a folder you pick once, normally in iCloud Drive, so
-/// they're safe if the phone is lost or the app has to be deleted.
+/// Copies recordings' KML and road maps into a folder you pick once, normally in iCloud Drive,
+/// so they're safe if the phone is lost or the app has to be deleted.
 ///
-///   <folder>/Recordings/2026-11-08_09-12-44.csv   the raw recordings (Tracks)
 ///   <folder>/Recordings/2026-11-08_09-12-44.kml   each finished recording's line, points and photos
-///   <folder>/Recordings/2026-11-08_09-12-44.log.json   its gaps, GPS rests and battery log
 ///   <folder>/Road KML/roads_2026-11-08_09-12-44.kml   every KML Road to KML made
 ///
-/// Copies are made every 15 minutes while recording, when a recording stops, after each Road
-/// to KML run, and with "Back up now". A file is only copied when it has changed. Nothing is
+/// Only KML files are copied: a recording's CSV and log stay on the phone (its KML holds every
+/// point). Copies are made when a recording's KML is written (at STOP), after each Road to
+/// KML run, and with "Back up now". A file is only copied when it has changed. Nothing is
 /// ever deleted from the backup folder: deleting a recording on the phone leaves its copy.
 /// The folder is remembered with a bookmark, which is how an app keeps access to a folder
 /// outside its own; a free Apple ID can't use iCloud's own app storage, but this works.
@@ -23,7 +22,6 @@ final class Backup: ObservableObject {
     @Published private(set) var lastResult: String?
     @Published private(set) var working = false
 
-    private var lastTick = Date.distantPast
     private var again = false
 
     private enum Key {
@@ -31,8 +29,6 @@ final class Backup: ObservableObject {
         static let last = "backup.last"
         static let result = "backup.result"
     }
-
-    static let every: TimeInterval = 15 * 60
 
     private init() {
         let d = UserDefaults.standard
@@ -63,13 +59,6 @@ final class Backup: ObservableObject {
         folderName = nil
     }
 
-    /// Called every 15 s while recording; backs up every 15 minutes.
-    func recordingTick() {
-        guard isSet, Date().timeIntervalSince(lastTick) >= Self.every else { return }
-        lastTick = Date()
-        backUp(reason: "while recording")
-    }
-
     func backUp(reason: String) {
         guard isSet else { return }
         if working { again = true; return }
@@ -78,12 +67,12 @@ final class Backup: ObservableObject {
             return
         }
         working = true
-        lastTick = Date()
         let tracks = TrackStore.shared.tracksDirectory
         let sources: [(URL, String)] = [(tracks, "Recordings"),
                                          (RoadJobs.shared.outputDirectory, "Road KML")]
         // Backing up by hand also makes the KML for finished recordings that don't have one
-        // (made before this was added, or the app was closed before it was written).
+        // (made before this was added, or the app was closed before it was written), or whose
+        // KML is older than the recording.
         let byHand = reason == "by hand" || reason == "folder chosen"
         let missing = byHand ? RecordingKML.missing(in: tracks, except: LocationRecorder.shared.currentRecording) : []
         Task.detached(priority: .utility) {
@@ -138,13 +127,13 @@ final class Backup: ObservableObject {
         let active = recorder.isRecording ? recorder.sessionName : nil
         var delete: [TrackSession] = [], missing: [String] = []
         for s in store.sessions() {
-            var files: [String: Int] = [:]
-            for url in [s.url, RecordingKML.url(for: s.url), RecordingLog.url(for: s.url)] {
-                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize { files[url.lastPathComponent] = size }
-            }
             let modified = (try? s.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let kml = try? RecordingKML.url(for: s.url).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            // A KML older than the recording may not hold all of it.
+            let current = kml?.contentModificationDate.map { k in modified.map { k >= $0 } ?? true } ?? false
             let ended = store.loadPoints(from: s.url).last?.time ?? modified ?? now
-            switch Cleanup.check(.init(name: s.name, ended: ended, files: files), backup: backup, active: active, now: now) {
+            let local = Cleanup.Local(name: s.name, ended: ended, kmlSize: current ? kml?.fileSize : nil)
+            switch Cleanup.check(local, backup: backup, active: active, now: now) {
             case .delete: delete.append(s)
             case .notBackedUp: missing.append(s.name)
             case .tooNew, .recording: break
@@ -153,12 +142,12 @@ final class Backup: ObservableObject {
         return (delete, missing)
     }
 
-    /// Deletes those recordings from the phone (their backup copies stay).
+    /// Deletes those recordings (CSV, KML and log) from the phone; their KML in the backup stays.
     func deleteBackedUp(_ sessions: [TrackSession]) {
         var n = 0
         for s in sessions where (try? TrackStore.shared.delete(s)) != nil { n += 1 }
         LocationRecorder.shared.libraryChanged()
-        note("Deleted \(n) backed-up recording(s) from this iPhone; the copies in \(folderName ?? "the backup folder") stay.")
+        note("Deleted \(n) backed-up recording(s) from this iPhone; their KML in \(folderName ?? "the backup folder") stays.")
     }
 
     private func note(_ s: String) {
@@ -178,7 +167,7 @@ final class Backup: ObservableObject {
         return url
     }
 
-    /// Copies new and changed .csv, .kml and .log.json files. Runs off the main thread.
+    /// Copies new and changed .kml files. Runs off the main thread.
     nonisolated static func copyChanged(_ sources: [(URL, String)], into folder: URL) -> String {
         let fm = FileManager.default
         let scoped = folder.startAccessingSecurityScopedResource()

@@ -2299,9 +2299,9 @@ def build_parser():
                              "photos are also placed on the line.")
     parser.add_argument("--recordings", nargs="+", default=None, metavar="PATH",
                         help="With --track: Waytrace recordings to use too: folders of them (such as "
-                             "the backup's Recordings folder) or recording files (.csv). The ones that "
-                             "overlap the dates are read, and where a recording covers the time, its "
-                             "points are used instead of the other files'.")
+                             "the backup's Recordings folder) or recording files (.csv, or a recording's "
+                             ".kml). The ones that overlap the dates are read, and where a recording "
+                             "covers the time, its points are used instead of the other files'.")
     parser.add_argument("--line", action="store_true",
                         help="With --track: also save every point (and photo) as a line KML, like "
                              "a Waytrace recording's: <output>_line.kml")

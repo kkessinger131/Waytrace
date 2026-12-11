@@ -22,6 +22,40 @@ final class RecordingTests: EngineTestCase {
         try text.write(to: path(name), atomically: true, encoding: .utf8)
     }
 
+    /// write_recording_kml: a recording's KML laid out like the app's (Exporter.kml), with the
+    /// stationary points in a hidden folder, a photo and a gap.
+    func writeRecordingKML(_ name: String, _ points: [(Double, Double, Double, Double, String)], start: Stamp? = nil) throws {
+        let start = start ?? t0
+        func fix(_ q: (Double, Double, Double, Double, String), visible: Bool) -> String {
+            let t = Stamp(start.adding(seconds: q.0).date, offset: 0)
+            let when = t.format("yyyy-MM-dd'T'HH:mm:ss.000'Z'")
+            var data = [("time_utc", when), ("latitude", String(format: "%.7f", q.1)), ("longitude", String(format: "%.7f", q.2)),
+                        ("horizontal_accuracy_m", String(format: "%.1f", q.3))]
+            if !q.4.isEmpty { data.append(("activity", q.4)) }
+            data.append(("segment", "0"))
+            return "<Placemark><name>\(t.format("HH:mm:ss"))</name>" + (visible ? "" : "<visibility>0</visibility>")
+                + "<TimeStamp><when>\(when)</when></TimeStamp><styleUrl>#fix</styleUrl><ExtendedData>"
+                + data.map { "<Data name=\"\($0.0)\"><value>\($0.1)</value></Data>" }.joined()
+                + String(format: "</ExtendedData><Point><coordinates>%.7f,%.7f</coordinates></Point></Placemark>", q.2, q.1)
+        }
+        let moving = points.filter { $0.4 != "stationary" }, still = points.filter { $0.4 == "stationary" }
+        let t = Stamp(start.date, offset: 0).format("yyyy-MM-dd'T'HH:mm:ss")
+        var x = [#"<?xml version="1.0" encoding="UTF-8"?>"#, #"<kml xmlns="http://www.opengis.net/kml/2.2">"#, "<Document>",
+                 "<name>\(name)</name>", #"<Style id="fix"><IconStyle><scale>0.6</scale></IconStyle></Style>"#, "<Folder>",
+                 "<Placemark><name>Track</name><styleUrl>#track</styleUrl><LineString><coordinates>"
+                     + moving.map { String(format: "%.7f,%.7f", $0.2, $0.1) }.joined(separator: " ")
+                     + "</coordinates></LineString></Placemark>", "<Folder>", "<name>Points and photos (1 photo)</name>"]
+        x += moving.map { fix($0, visible: true) }
+        x.append("<Placemark><name>IMG_0001</name><TimeStamp><when>\(t).500Z</when></TimeStamp><styleUrl>#wtPhoto</styleUrl>"
+                 + String(format: "<Point><coordinates>%.7f,%.7f</coordinates></Point></Placemark>", moving[0].2 + 0.01, moving[0].1))
+        x += ["</Folder>", "<Folder>", "<name>Stationary (hidden)</name>", "<visibility>0</visibility>"]
+        x += still.map { fix($0, visible: false) }
+        x += ["</Folder>", "<Folder>", "<Placemark><name>Gap</name><TimeSpan><begin>\(t).000Z</begin></TimeSpan>"
+                + "<styleUrl>#gap</styleUrl><LineString><coordinates>0,0 1,1</coordinates></LineString></Placemark>",
+              "</Folder>", "</Folder>", "</Document>", "</kml>"]
+        try (x.joined(separator: "\n") + "\n").write(to: path(name), atomically: true, encoding: .utf8)
+    }
+
     func p(_ secs: Double, _ r: Double, _ c: Double, _ acc: Double = 5, _ act: String = "automotive")
         -> (Double, Double, Double, Double, String) {
         let q = World.ll(r, c)
@@ -49,6 +83,31 @@ final class RecordingTests: EngineTestCase {
         XCTAssertEqual(r.points[0].acc, 5.0)
     }
 
+    func testReadingARecordingKML() throws {
+        let rows = [p(0, 0, 0), p(10, 0, 0.2, 5, "stationary"), p(20, 0, 0.4), p(30, 0, 0.6, 80),
+                    p(40, 0, 0.8, 5, "walking"), p(50, 0, 1, 5, "")]
+        try writeRecordingKML("2026-10-30_09-00-00.kml", rows)
+        try writeRecording("2026-10-30_09-00-00.csv", rows)
+        let (r, kind) = try Tracks.readTrackFile(try Data(contentsOf: path("2026-10-30_09-00-00.kml")), path: "x.kml")
+        XCTAssertEqual(kind, "Waytrace recording")
+        XCTAssertEqual(r.points.map(\.mode), ["IN_VEHICLE", "IN_VEHICLE", "IN_VEHICLE", "WALKING", nil],
+                       "the hidden stationary point is read; the photo and gap aren't")
+        let csv = try Tracks.readTrackFile(try Data(contentsOf: path("2026-10-30_09-00-00.csv")), path: "x.csv").0
+        XCTAssertEqual(r.points.map(\.t), csv.points.map(\.t))
+        XCTAssertEqual(r.points[0].acc, 5.0)
+        // road_to_kml's own line KML reads the same way, keeping its activity types
+        let trip = (0..<3).map { i -> TrackPoint in
+            let q = World.ll(0, Double(i))
+            return TrackPoint(t0.adding(seconds: 30 * Double(i)), q.lat, q.lon, 8.0, "IN_PASSENGER_VEHICLE", "x")
+        }
+        let line = try Tracks.lineKML(title: "Line", folder: "x", trip, []).text
+        let (l, lkind) = try Tracks.readTrackFile(Data(line.utf8), path: "line.kml")
+        XCTAssertEqual(lkind, "Waytrace recording")
+        XCTAssertEqual(l.points.map(\.mode), ["IN_PASSENGER_VEHICLE", "IN_PASSENGER_VEHICLE", "IN_PASSENGER_VEHICLE"])
+        let plain = #"<kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><LineString><coordinates>-77.07,38.93 -77.06,38.94</coordinates></LineString></Placemark></kml>"#
+        XCTAssertEqual(try Tracks.readTrackFile(Data(plain.utf8), path: "plain.kml").1, "KML")
+    }
+
     func testPickingRecordingsByDate() throws {
         try FileManager.default.createDirectory(at: path("recs"), withIntermediateDirectories: true)
         for name in ["2026-10-28_08-00-00.csv", "2026-10-29_22-00-00.csv", "2026-10-30_12-00-00.csv",
@@ -63,6 +122,15 @@ final class RecordingTests: EngineTestCase {
                        ["2026-10-29_22-00-00.csv", "2026-10-30_12-00-00.csv"])
         XCTAssertEqual(looked, 4)
         XCTAssertThrowsError(try engine.recordingSource(["nowhere"])(nil, nil))
+        // The backup keeps KMLs: a KML is read where there's no CSV of the same name; other
+        // KMLs in the folder (road maps) aren't.
+        for name in ["2026-10-30_12-00-00.kml", "2026-10-31_08-00-00.KML", "roads_2026-10-30_12-00-00.kml"] {
+            try writeRecordingKML("recs/" + name, [p(0, 0, 0), p(60, 0, 1)])
+        }
+        let d31 = DayDate(iso: "2026-10-31")!
+        let (picked, looked2) = try engine.recordingSource(["recs"])(d31, d31)
+        XCTAssertEqual(picked.map { ($0.path as NSString).lastPathComponent }, ["2026-10-30_12-00-00.csv", "2026-10-31_08-00-00.KML"])
+        XCTAssertEqual(looked2, 5)
     }
 
     /// Timeline: four sparse points down the middle of the grid, 09:00-09:06, where

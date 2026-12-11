@@ -228,13 +228,28 @@ extension Tracks {
     /// recording_files: of Waytrace recordings named for the local time they started
     /// (2026-10-30_09-12-44.csv), the ones that may hold points from first...last: started
     /// by `last`, and the next one started on or after `first`. Others are always kept.
+    /// _RECORDING_NAME: named for the local time it started, 2026-10-30_09-12-44.csv (or .kml).
+    static func isRecordingName(_ base: String) -> Bool {
+        guard let m = base.range(of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_\d+)?\.(csv|kml)$"#,
+                                 options: [.regularExpression, .caseInsensitive]) else { return false }
+        return m.lowerBound == base.startIndex
+    }
+
+    /// The recording files in a folder's listing: recordings (.csv), and their KMLs (named like
+    /// a recording) where there's no CSV of the same name. Sorted.
+    static func recordingsInFolder(_ items: [String]) -> [String] {
+        let names = items.filter { n in
+            !n.hasPrefix(".") && (n.lowercased().hasSuffix(".csv") || (n.lowercased().hasSuffix(".kml") && isRecordingName(n)))
+        }.sorted()
+        let csvs = Set(names.filter { $0.lowercased().hasSuffix(".csv") }.map { ($0 as NSString).deletingPathExtension.lowercased() })
+        return names.filter { $0.lowercased().hasSuffix(".csv") || !csvs.contains(($0 as NSString).deletingPathExtension.lowercased()) }
+    }
+
     static func recordingFiles(_ names: [String], first: DayDate?, last: DayDate?) -> [String] {
         var named: [(day: DayDate, name: String)] = [], other: [String] = []
         for n in names {
             let base = (n as NSString).lastPathComponent
-            if let m = base.range(of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_\d+)?\.csv$"#,
-                                  options: [.regularExpression, .caseInsensitive]),
-               m.lowerBound == base.startIndex, let d = DayDate(iso: String(base.prefix(10))) {
+            if isRecordingName(base), let d = DayDate(iso: String(base.prefix(10))) {
                 named.append((d, n))
             } else {
                 other.append(n)

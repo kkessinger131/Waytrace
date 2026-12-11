@@ -195,27 +195,7 @@ enum Exporter {
         return s + "</Placemark>"
     }
 
-    // MARK: - Photo markers for the daily road map
-
-    /// A "Photos" folder for a recording's roads_YYYY-MM-DD_HH-MM-SS.kml: one marker per photo
-    /// or video taken during the recording, named by its file (IMG_1234), at the photo's own
-    /// location, or for one without a location, on the recording between the points just
-    /// before and after it. Each marker records the times of those two points, so the photos
-    /// slot into the recording's sequence of points by time.
-    static func dailyPhotoFolder(_ markers: [PhotoMarker], points: [TrackPoint]) -> String {
-        let local = TimeFormats.local()
-        let clock = DateFormatter()
-        clock.locale = Locale(identifier: "en_US_POSIX")
-        clock.dateFormat = "HH:mm:ss"
-        let sorted = points.sorted { $0.time < $1.time }
-
-        var x: [String] = ["<Folder>", "<name>Photos (\(markers.count))</name>"]
-        x.append("<description>Photos and videos taken during the day's recordings. Yellow ones had no location of their own and were placed on the recording by the time they were taken.</description>")
-        x += photoStyles
-        for m in markers { x.append(photoPlacemark(m, points: sorted, local: local, clock: clock)) }
-        x.append("</Folder>")
-        return x.joined(separator: "\n")
-    }
+    // MARK: - Photo markers (in a recording's KML)
 
     /// Camera (or film) icons; yellow for a photo placed on the recording by time. The ids
     /// start with "wt" so they can't clash with styles in a file the folder is added to.
@@ -264,19 +244,6 @@ enum Exporter {
         for (k, v) in data { s += "<Data name=\"\(k)\"><value>\(xml(v))</value></Data>" }
         s += String(format: "</ExtendedData><Point><coordinates>%.7f,%.7f</coordinates></Point></Placemark>", m.longitude, m.latitude)
         return s
-    }
-
-    /// The KML with `folder` added at the end of its Document (replacing a Photos folder added
-    /// before, so re-running a day doesn't double them). Nil if it isn't a KML document.
-    static func addingFolder(_ folder: String, to kml: String) -> String? {
-        var text = kml
-        if let start = text.range(of: "<!-- waytrace-photos -->"),
-           let end = text.range(of: "<!-- /waytrace-photos -->", range: start.upperBound..<text.endIndex) {
-            text.removeSubrange(start.lowerBound..<end.upperBound)
-        }
-        guard let close = text.range(of: "</Document>", options: .backwards) else { return nil }
-        text.insert(contentsOf: "<!-- waytrace-photos -->\n" + folder + "\n<!-- /waytrace-photos -->\n", at: close.lowerBound)
-        return text
     }
 
     /// One point marker, with every recorded field as ExtendedData (shown in the balloon).

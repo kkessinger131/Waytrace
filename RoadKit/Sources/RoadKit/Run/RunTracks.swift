@@ -177,8 +177,7 @@ extension RoadToKML {
                 }
                 if isDir.boolValue {
                     let items = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-                    names += items.filter { $0.lowercased().hasSuffix(".csv") && !$0.hasPrefix(".") }.sorted()
-                        .map { (p as NSString).appendingPathComponent($0) }
+                    names += Tracks.recordingsInFolder(items).map { (p as NSString).appendingPathComponent($0) }
                 } else {
                     names.append(p)
                 }

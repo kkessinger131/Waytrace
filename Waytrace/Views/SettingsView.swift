@@ -120,7 +120,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Backup")
                 } footer: {
-                    Text("Copies recordings into Recordings/ (each finished one with a KML of its line, points and photos beside it) and road maps into Road KML/ inside the folder: every 15 minutes while recording, when you press STOP, and after each Road to KML run. Make a folder such as iCloud Drive › Waytrace and pick it here.")
+                    Text("Copies each finished recording's KML (its line, every point and the photos) into Recordings/ and road maps into Road KML/ inside the folder: when you press STOP, after each Road to KML run, and with Back up now. A recording's CSV and log stay on this iPhone. Make a folder such as iCloud Drive › Waytrace and pick it here.")
                 }
 
                 Section {
@@ -203,7 +203,7 @@ struct SettingsView: View {
     }
 
     private var cleanupMessage: String {
-        "These ended 7 or more days ago, and their files (CSV, KML and log) are in \(backup.folderName ?? "the backup folder") › Recordings. They're deleted from this iPhone only; the backup copies stay."
+        "These ended 7 or more days ago, and their KML is in \(backup.folderName ?? "the backup folder") › Recordings. Their CSV, KML and log are deleted from this iPhone; the KML in the backup stays."
     }
 
     private var permissionText: String {

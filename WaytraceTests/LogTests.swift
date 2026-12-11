@@ -150,31 +150,6 @@ final class DailyPhotoTests: XCTestCase {
         XCTAssertEqual(a?.time, t0.addingTimeInterval(120))
         XCTAssertNil(PhotoPlacer.neighbors(at: t0.addingTimeInterval(-10), in: morning).before)
     }
-
-    func testFolderInTheRoadsFile() throws {
-        let (m, _) = PhotoPlacer.place([photo(90, "IMG_0001.HEIC", lat: 38.95, lon: -77.02), photo(65 * 60 + 30, "IMG_0003.MOV")],
-                                       onEach: [morning, later])
-        let folder = Exporter.dailyPhotoFolder(m, points: morning + later)
-        XCTAssertTrue(folder.contains("<name>Photos (2)</name>"))
-        XCTAssertTrue(folder.contains("<name>IMG_0001</name>"), "labelled by file name, not time")
-        XCTAssertTrue(folder.contains("<coordinates>-77.0200000,38.9500000</coordinates>"), "at the photo's own location")
-        XCTAssertTrue(folder.contains("Between the recorded points at"))
-        XCTAssertTrue(folder.contains("<Data name=\"point_before_time\">"))
-        XCTAssertTrue(folder.contains("#wtPhotoByTime"))
-
-        let roads = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Road surface</name>
-        <Placemark><name>track 2026-11-16</name><Polygon><outerBoundaryIs><LinearRing><coordinates>-77,38.9,0 -77.001,38.9,0 -77.001,38.901,0 -77,38.9,0</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>
-        </Document></kml>
-        """
-        let once = try XCTUnwrap(Exporter.addingFolder(folder, to: roads))
-        XCTAssertNoThrow(try XMLParserCheck.parse(once))
-        XCTAssertTrue(once.contains("<Polygon>"), "the road surface stays")
-        let twice = try XCTUnwrap(Exporter.addingFolder(folder, to: once))
-        XCTAssertEqual(twice.components(separatedBy: "<name>Photos (2)</name>").count, 2, "re-running replaces, not doubles")
-        XCTAssertNil(Exporter.addingFolder(folder, to: "not kml"))
-    }
 }
 
 final class BatteryLogTests: XCTestCase {

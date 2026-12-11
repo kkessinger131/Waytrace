@@ -232,14 +232,8 @@ background alongside a recording). If the map servers are busy, it tries again
 after 30 minutes and after 2 hours, then leaves it for you to run by hand.
 Turn it off in Settings › Daily road map.
 
-Each file also gets a **Photos** folder: a camera marker for every photo and
-video taken during that recording (on that day), named by its file (`IMG_1234`).
-A photo with its own location sits there; one without (yellow) is placed on the
-recording between the points just before and after it. Each marker also
-records the times of those two points (`point_before_time`,
-`point_after_time`), so the photos slot into the recording's sequence of points.
-
-With **Use my photos** on (Roads › GPS history, on by default), the photos also
+The road map has no photo markers: the photos go on the recording's own line
+KML (see Backup below). With **Use my photos** on (Roads › GPS history, on by default), the photos also
 help find the roads: each one with a location, taken during a trip, is one more
 point of that trip for the map matching, if it fits where the trip went at the
 time (see Roads below).
@@ -254,35 +248,34 @@ downloaded). Manual runs only notify if you've left the app.
 ## Backup to iCloud Drive
 
 Settings › Backup › **Choose a folder in iCloud Drive…** (make one first, e.g.
-iCloud Drive › Waytrace). Recordings are copied into `Recordings/` and road
-maps into `Road KML/` every 15 minutes while recording, at STOP, after each
-Road to KML run, and with **Back up now**. Only changed files are copied, and
-nothing is ever deleted from the backup.
+iCloud Drive › Waytrace). Only KML files are copied: each finished
+recording's KML into `Recordings/` and the road maps into `Road KML/`, at STOP
+(once the recording's KML is written), after each Road to KML run, and with
+**Back up now**. A recording's CSV and log stay on the phone. Only changed
+files are copied, and nothing is ever deleted from the backup (CSV and log
+files copied by earlier versions stay there until you delete them in Files).
 
-Each finished recording also gets its line KML in `Recordings/`, next to its
-CSV with the same name (`2026-11-08_09-12-44.kml` beside
-`2026-11-08_09-12-44.csv`). It's the same file as Export › KML: the line, a
-marker per point, and the photos and videos taken during the recording as
-points on the line. It's made when you press STOP (or at midnight, with "Start
-a new file each day"), once the walking/driving labels are filled in, and made
-again if you fill the labels in later. **Back up now** also makes one for any
-finished recording that doesn't have one yet, such as those recorded before
-this was added.
-
-Each recording's log goes there too (`2026-11-08_09-12-44.log.json`): its gaps,
-GPS rests and battery levels (see below), copied whenever it changes. Deleting
-a recording on the phone deletes its KML and log there too, but not the backup
-copies.
+A recording's KML (`2026-11-08_09-12-44.kml`) is the same file as Export › KML:
+the line, a marker for every point (with its time, accuracy, altitude, speed,
+direction and activity; the stationary ones in a hidden folder), and the
+photos and videos taken during the recording as points on the line. It's made
+when you press STOP (or at midnight, with "Start a new file each day"), once
+the walking/driving labels are filled in, and made again if you fill the
+labels in later. **Back up now** also makes one for any finished recording
+that doesn't have one, or whose KML is older than the recording. The recording
+in progress isn't copied until you press STOP.
 
 **Delete backed-up recordings…** (Settings › Backup) frees space on the phone.
-It deletes only recordings that ended **7 or more days ago** and whose CSV, KML
-and log are confirmed in `Recordings/`: present, the same size, and uploaded by
-iCloud (files iCloud keeps only in the cloud count as uploaded). It lists how
-many it will delete and asks first; a recording in progress is never touched.
-Older recordings that aren't fully in the backup yet are counted, so you can
-press **Back up now** and try again. (Recordings made before logs were backed
-up count as not fully backed up until the next backup copies their logs.)
-**Stop backing up** asks first; what's already in the folder stays there.
+It deletes only recordings that ended **7 or more days ago** and whose KML is
+confirmed in `Recordings/`: present, the same size as on the phone, and
+uploaded by iCloud (files iCloud keeps only in the cloud count as uploaded).
+The recording's CSV, KML and log are then gone from the phone, and its KML in
+the backup is what's kept. A recording with no KML, or whose KML is older than
+the recording, is never deleted. It lists how many it will delete and asks
+first; a recording in progress is never touched. Older recordings whose KML
+isn't in the backup yet are counted, so you can press **Back up now** and try
+again. **Stop backing up** asks first; what's already in the folder stays
+there.
 
 ## Gaps, battery and the battery saver log
 
@@ -387,7 +380,8 @@ matching and batches. It needs a network connection for the map data.
   were used and how many points they replaced. It's off for the daily road map
   and **Map roads traveled**, which map a recording on its own. On a computer,
   point road_to_kml.py at the backup's Recordings folder
-  (`--recordings "D:\iCloudDrive\Waytrace\Recordings"`).
+  (`--recordings "D:\iCloudDrive\Waytrace\Recordings"`); it reads the
+  recordings' KMLs there (or a CSV, where one has the same name).
 - **Also save the line** (GPS history › Line) also saves every point of those
   dates as a line KML in the layout of a recording's KML, with every photo as
   a camera marker and a vertex, in the gap where it fits best (as above), so
@@ -449,7 +443,7 @@ stay in step.
 | `LocationRecorder.swift` | Core Location setup, the 10 s / 10 m sampling and turn points, the battery log, relaunch and resume |
 | `SamplingPolicy.swift` | The sampling settings and their defaults |
 | `TrackStore.swift` | One CSV per recording in Documents/Tracks, appended per point |
-| `RecordingKML.swift` | Each finished recording's line KML (with photos), saved beside its CSV for the backup |
+| `RecordingKML.swift` | Each finished recording's line KML (with photos), saved beside its CSV; the only file of a recording the backup keeps |
 | `TrackPoint.swift` | The point model, CSV format, time formats, distance maths |
 | `MotionAnnotator.swift` | Walking/driving labels from Core Motion history |
 | `Exporter.swift` | KML, Records.json, GPX, CSV and photo-map writers |

@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// The line KML of a finished recording, saved next to it as Tracks/<name>.kml so the backup
-/// copies it into Recordings/ beside the CSV. It's the same file as Export › KML: the line, a
+/// copies it into Recordings/ (the only file of a recording that's backed up). It's the same file as Export › KML: the line, a
 /// marker per point, and the photos and videos taken during the recording as points on the
 /// line. Written when a recording stops (or rolls over at midnight) once its walking/driving
 /// labels are filled in, again whenever the labels are filled in later, and with "Back up
@@ -27,15 +27,18 @@ enum RecordingKML {
         return await Task.detached(priority: .utility) { make(recording, photos: photos) }.value
     }
 
-    /// The finished recordings in `directory` that have no KML yet, leaving out `active` and
-    /// any being made now.
+    /// The finished recordings in `directory` that have no KML yet, or whose KML is older than
+    /// the recording, leaving out `active` and any being made now.
     @MainActor
     static func missing(in directory: URL, except active: URL?) -> [URL] {
         let fm = FileManager.default
         let csvs = ((try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension.lowercased() == "csv" }
+        func modified(_ u: URL) -> Date? { (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate }
         return csvs.filter { csv in
-            csv != active && !busy.contains(csv) && !fm.fileExists(atPath: url(for: csv).path)
+            guard csv != active, !busy.contains(csv) else { return false }
+            guard let kml = modified(url(for: csv)) else { return true }
+            return modified(csv).map { kml < $0 } ?? false
         }
     }
 

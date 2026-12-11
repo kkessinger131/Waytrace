@@ -392,7 +392,6 @@ final class LocationRecorder: NSObject, ObservableObject {
         writeHeartbeat()
         noteBattery()
         if let e = stillness?.tick(Date()) { handle(e) }
-        Backup.shared.recordingTick()
     }
 
     /// Notes the battery in the recording's log (when it changed, or `force`), for the

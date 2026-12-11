@@ -482,6 +482,61 @@ def _read_waytrace_csv(text, points, raw_max_acc):
         _add(points, datetime.fromtimestamp(t, timezone.utc), (lat, lon), acc=acc, mode=mode)
 
 
+def _waytrace_kml_fixes(root):
+    """The point placemarks of a KML in a Waytrace recording's layout (styleUrl #fix,
+    with a time): the app's recording KMLs, and road_to_kml's own line KMLs."""
+    out = []
+    for pm in root.iter():
+        if _local(pm.tag) != "Placemark":
+            continue
+        style = when = coords = None
+        data = {}
+        for c in pm.iter():
+            tag = _local(c.tag)
+            if tag == "styleUrl":
+                style = (c.text or "").strip()
+            elif tag == "when":
+                when = c.text
+            elif tag == "coordinates":
+                coords = c.text
+            elif tag == "Data":
+                v = next((x for x in c if _local(x.tag) == "value"), None)
+                data[c.get("name") or ""] = (v.text or "").strip() if v is not None else ""
+        if style == "#fix" and coords and (when or data.get("time_utc")):
+            out.append((when or data.get("time_utc"), coords, data))
+    return out
+
+
+def _read_waytrace_kml(fixes, points, raw_max_acc):
+    """A Waytrace recording's KML (what the backup keeps): every point, the hidden
+    stationary ones too, with its time, accuracy and activity, read like the
+    recording's CSV. Activity types road_to_kml itself wrote (a line KML) are kept
+    as they are."""
+    raw = []
+    for when, coords, data in fixes:
+        t = parse_time(when)
+        parts = coords.strip().split(",")
+        try:
+            lon, lat = float(parts[0]), float(parts[1])
+        except (IndexError, ValueError):
+            continue
+        if t is None or not (math.isfinite(lat) and math.isfinite(lon)):
+            continue
+        try:
+            acc = float(data.get("horizontal_accuracy_m", ""))
+        except ValueError:
+            acc = None
+        raw.append((t, lat, lon, acc, data.get("activity", "")))
+    raw.sort(key=lambda x: x[0])
+    modes = waytrace_modes([x[4] for x in raw])
+    for (t, lat, lon, acc, label), mode in zip(raw, modes):
+        if mode is None and label and label not in _WAYTRACE_MODES and mode_category(label) is not None:
+            mode = label
+        if acc is not None and acc > raw_max_acc:
+            continue
+        _add(points, t, (lat, lon), acc=acc, mode=mode)
+
+
 def read_track_file(path, raw_max_acc=40.0):
     """Read one GPS/history file. Returns (points, activities, visits, kind)."""
     points, activities, visits = [], [], []
@@ -493,6 +548,10 @@ def read_track_file(path, raw_max_acc=40.0):
         if _local(root.tag) == "gpx":
             _read_gpx(root, path, points)
             return points, activities, visits, "GPX"
+        fixes = _waytrace_kml_fixes(root)
+        if fixes:
+            _read_waytrace_kml(fixes, points, raw_max_acc)
+            return points, activities, visits, "Waytrace recording"
         _read_kml(root, path, points)
         return points, activities, visits, "KML"
 
@@ -679,23 +738,29 @@ def _moving_visit_mode(speed, start, end, activities, near=timedelta(minutes=5))
     return "UNKNOWN_TRAVEL"              # mapped as 'other' (any road or path)
 
 
-_RECORDING_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}(?:_\d+)?\.csv$", re.I)
+_RECORDING_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}(?:_\d+)?\.(csv|kml)$", re.I)
 RECORDING_GAP = timedelta(minutes=10)     # a longer break in a recording ends what it covers
 RECORDING_MARGIN = timedelta(seconds=60)  # Timeline's minute-stamped points either side
 
 
 def recording_files(paths, first=None, last=None):
-    """The Waytrace recordings (.csv) in these folders and files that may hold
-    points from first..last (dates; None = open). A recording is named for the
-    local time it started (2026-10-30_09-12-44.csv) and ends before the next one
-    starts, so a file is kept if it started by `last` and the next one started on
-    or after `first`. Files named otherwise are always kept. Returns (files,
-    number of recordings looked at)."""
+    """The Waytrace recordings in these folders and files that may hold points
+    from first..last (dates; None = open): recordings (.csv), and their KMLs
+    (.kml, all the backup keeps of them), the CSV when a folder has both. A
+    recording is named for the local time it started (2026-10-30_09-12-44.csv)
+    and ends before the next one starts, so a file is kept if it started by
+    `last` and the next one started on or after `first`. Files named otherwise
+    are always kept (KMLs in a folder only when named like a recording).
+    Returns (files, number of recordings looked at)."""
     files = []
     for path in paths:
         if os.path.isdir(path):
-            files += [os.path.join(path, n) for n in sorted(os.listdir(path))
-                      if n.lower().endswith(".csv") and not n.startswith(".")]
+            names = [n for n in sorted(os.listdir(path)) if not n.startswith(".")
+                     and (n.lower().endswith(".csv")
+                          or (n.lower().endswith(".kml") and _RECORDING_NAME.match(n)))]
+            csvs = {os.path.splitext(n)[0].lower() for n in names if n.lower().endswith(".csv")}
+            files += [os.path.join(path, n) for n in names
+                      if n.lower().endswith(".csv") or os.path.splitext(n)[0].lower() not in csvs]
         elif os.path.isfile(path):
             files.append(path)
         else:
