@@ -490,6 +490,37 @@ final class CleanupTests: XCTestCase {
     }
 }
 
+final class LiveBackupTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_780_000_000)
+    private func at(_ minutes: Double) -> Date { start.addingTimeInterval(minutes * 60) }
+
+    func testEveryHalfHourOnTheMove() {
+        var b = LiveBackup(last: start)
+        XCTAssertFalse(b.isDue(now: at(29), points: 170, stopped: false))
+        XCTAssertTrue(b.isDue(now: at(30), points: 180, stopped: false))
+        b.started(now: at(30), points: 180)
+        XCTAssertFalse(b.isDue(now: at(45), points: 270, stopped: false))
+        XCTAssertTrue(b.isDue(now: at(60), points: 360, stopped: false))
+    }
+
+    func testSoonerOnceStoppedButOnlyWithSomethingNew() {
+        var b = LiveBackup(last: start)
+        XCTAssertFalse(b.isDue(now: at(9), points: 40, stopped: true))
+        XCTAssertTrue(b.isDue(now: at(12), points: 40, stopped: true))
+        b.started(now: at(12), points: 40)
+        // A night at home: nothing added, nothing copied.
+        XCTAssertFalse(b.isDue(now: at(600), points: 40, stopped: true))
+        XCTAssertFalse(b.isDue(now: at(600), points: 40, stopped: false))
+        XCTAssertTrue(b.isDue(now: at(601), points: 41, stopped: false))
+    }
+
+    func testAnInterruptedRecordingIsCopiedStraightAway() {
+        let b = LiveBackup(last: .distantPast)
+        XCTAssertTrue(b.isDue(now: start, points: 1, stopped: false))
+        XCTAssertFalse(b.isDue(now: start, points: 0, stopped: false))
+    }
+}
+
 final class PhotoPathTests: XCTestCase {
     private var cal: Calendar {
         var c = Calendar(identifier: .gregorian)

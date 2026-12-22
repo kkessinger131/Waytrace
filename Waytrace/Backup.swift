@@ -4,13 +4,15 @@ import Combine
 /// Copies recordings' KML and road maps into a folder you pick once, normally in iCloud Drive,
 /// so they're safe if the phone is lost or the app has to be deleted.
 ///
-///   <folder>/Recordings/2026-11-08_09-12-44.kml   each finished recording's line, points and photos
+///   <folder>/Recordings/2026-11-08_09-12-44.kml   each recording's line, points and photos
 ///   <folder>/Road KML/roads_2026-11-08_09-12-44.kml   every KML Road to KML made
 ///
 /// Only KML files are copied: a recording's CSV and log stay on the phone (its KML holds every
 /// point). Copies are made when a recording's KML is written (at STOP), after each Road to
-/// KML run, and with "Back up now". A file is only copied when it has changed. Nothing is
-/// ever deleted from the backup folder: deleting a recording on the phone leaves its copy.
+/// KML run, and with "Back up now". The recording in progress is copied too, as a KML of what
+/// it has so far (see LiveBackup); the finished KML replaces it at STOP. A file is only
+/// copied when it has changed. Nothing is ever deleted from the backup folder: deleting a
+/// recording on the phone leaves its copy.
 /// The folder is remembered with a bookmark, which is how an app keeps access to a folder
 /// outside its own; a free Apple ID can't use iCloud's own app storage, but this works.
 @MainActor
@@ -59,12 +61,19 @@ final class Backup: ObservableObject {
         folderName = nil
     }
 
-    func backUp(reason: String) {
-        guard isSet else { return }
-        if working { again = true; return }
+    /// `inProgress`: the recording being made, to copy what it has so far. Returns whether a
+    /// backup started (one that's asked for while another runs follows it, except for the
+    /// recording in progress, which asks again soon).
+    @discardableResult
+    func backUp(reason: String, inProgress: URL? = nil) -> Bool {
+        guard isSet else { return false }
+        if working {
+            if inProgress == nil { again = true }
+            return false
+        }
         guard let folder = resolve() else {
             note("Lost access to the backup folder. Choose it again in Settings.")
-            return
+            return false
         }
         working = true
         let tracks = TrackStore.shared.tracksDirectory
@@ -74,11 +83,14 @@ final class Backup: ObservableObject {
         // (made before this was added, or the app was closed before it was written), or whose
         // KML is older than the recording.
         let byHand = reason == "by hand" || reason == "folder chosen"
-        let missing = byHand ? RecordingKML.missing(in: tracks, except: LocationRecorder.shared.currentRecording) : []
+        let recording = LocationRecorder.shared.currentRecording
+        let missing = byHand ? RecordingKML.missing(in: tracks, except: recording) : []
+        let live = inProgress ?? (byHand ? recording : nil)
         Task.detached(priority: .utility) {
-            if !missing.isEmpty {
+            if !missing.isEmpty || live != nil {
                 let photos = await RecordingKML.canSeePhotos(ask: false)
                 for csv in missing { RecordingKML.make(csv, photos: photos) }
+                if let live { await RecordingKML.makeInProgress(live, photos: photos) }
             }
             let result = Backup.copyChanged(sources, into: folder)
             await MainActor.run {
@@ -90,6 +102,7 @@ final class Backup: ObservableObject {
                 if b.again { b.again = false; b.backUp(reason: reason) }
             }
         }
+        return true
     }
 
     /// The file names in the backup's Road KML folder (including files iCloud keeps only in

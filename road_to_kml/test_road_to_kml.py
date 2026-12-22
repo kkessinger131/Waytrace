@@ -813,6 +813,72 @@ class MatchingTests(unittest.TestCase):
         self.assertIn(90, res.way_ids)
 
 
+class AgainstOneWayTests(unittest.TestCase):
+    """Going against a one-way tag (a wrong tag, or a bike in a contraflow lane
+    nobody tagged) used to lose the whole stretch once the points were far apart."""
+
+    def ll(self, x, y=0.0):
+        return LAT0 + y / 111_000.0, LON0 + x / (111_000.0 * math.cos(math.radians(LAT0)))
+
+    def net(self, category, tags, extra=()):
+        nodes = {i: self.ll(i * 200) for i in range(21)}
+        ways = [{"id": 1, "nodes": list(nodes), "tags": {"highway": "secondary", "name": "Main St", **tags}}]
+        for wid, pts, t in extra:
+            ids = []
+            for x, y in pts:
+                same = [n for n, p in nodes.items() if p == self.ll(x, y)]
+                ids.append(same[0] if same else len(nodes) + 1000)
+                nodes[ids[-1]] = self.ll(x, y)
+            ways.append({"id": wid, "nodes": ids, "tags": t})
+        return rt.RoadNetwork(ways, nodes, category, rt.utm_epsg([LON0]))
+
+    def trip(self, category, xy, secs):
+        t0 = datetime(2026, 10, 30, 9, 0, tzinfo=timezone(timedelta(hours=-4)))
+        return rt.Trip(category, [rt.TrackPoint(t0 + timedelta(seconds=secs * i), *self.ll(x, y), 5.0, None, "x")
+                                  for i, (x, y) in enumerate(xy)])
+
+    def length(self, res):
+        return sum(l.length for l, _ in res.lines)
+
+    def test_the_stretch_is_kept(self):
+        for category, speed, secs in (("drive", 8, 10), ("drive", 20, 10), ("drive", 30, 10), ("drive", 25, 60),
+                                      ("bike", 4, 10), ("bike", 6, 10), ("bike", 9, 10), ("other", 32, 10)):
+            n = int(4000 / (speed * secs))
+            xy = [(i * speed * secs, 3) for i in range(n + 1)]
+            for tags in ({"oneway": "-1"}, {}):
+                res = rt.match_trip(self.net(category, tags), self.trip(category, xy, secs))
+                self.assertAlmostEqual(self.length(res), n * speed * secs, delta=25, msg=(category, speed, secs, tags))
+                self.assertEqual((res.breaks, res.skipped, res.used), (0, 0, n + 1), (category, speed, secs, tags))
+
+    def test_only_a_middle_stretch_is_against(self):
+        # Two-way, then 1.2 km tagged the wrong way, then two-way again.
+        net = self.net("drive", {})
+        ways = [{"id": k, "nodes": list(range(a, b + 1)), "tags": {"highway": "secondary", "name": str(k), **t}}
+                for k, a, b, t in ((1, 0, 7, {}), (2, 7, 13, {"oneway": "-1"}), (3, 13, 20, {}))]
+        net = rt.RoadNetwork(ways, {i: self.ll(i * 200) for i in range(21)}, "drive", rt.utm_epsg([LON0]))
+        res = rt.match_trip(net, self.trip("drive", [(i * 250, 3) for i in range(17)], 10))
+        self.assertAlmostEqual(self.length(res), 4000, delta=25)
+        self.assertEqual((res.breaks, res.skipped), (0, 0))
+
+    def test_a_stray_point_is_still_skipped(self):
+        # One point lands on a side street only reachable up its one-way: ignored, not visited.
+        side = (2, [(2000, 0), (2000, 420)], {"highway": "secondary", "name": "Side St", "oneway": "-1"})
+        xy = [(i * 250, 3) for i in range(17)]
+        xy[8] = (2000, 400)
+        res = rt.match_trip(self.net("drive", {}, [side]), self.trip("drive", xy, 10))
+        self.assertEqual(names_of(res), {"Main St"})
+        self.assertEqual(res.skipped, 1)
+        self.assertAlmostEqual(self.length(res), 4000, delta=25)
+
+    def test_impossible_jumps_still_break(self):
+        # 3 km further on 10 s later: not one trip, whichever way the road runs.
+        xy = [(0, 3), (150, 3), (300, 3), (3400, 3), (3550, 3), (3700, 3), (3850, 3)]
+        for tags in ({"oneway": "-1"}, {}):
+            res = rt.match_trip(self.net("drive", tags), self.trip("drive", xy, 10))
+            self.assertEqual((res.breaks, res.skipped), (1, 2), tags)
+            self.assertLess(self.length(res), 1000, tags)
+
+
 class CornerCutTests(unittest.TestCase):
     """US 1 -> MD 410 on Nov 5: with a point a minute, a smoothed Timeline
     point drifting toward a side street used to pull the match through

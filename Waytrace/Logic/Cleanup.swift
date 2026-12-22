@@ -7,8 +7,7 @@ import Foundation
 enum Cleanup {
     static let minAge: TimeInterval = 7 * 86400
 
-    /// The files the backup copies: KML only (each finished recording's line KML, and the
-    /// road maps).
+    /// The files the backup copies: KML only (each recording's line KML, and the road maps).
     static func isBackedUp(_ fileName: String) -> Bool {
         fileName.lowercased().hasSuffix(".kml")
     }

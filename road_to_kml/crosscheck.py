@@ -70,6 +70,15 @@ def records(path):
         json.dump({"locations": locs}, fh)
 
 
+def against_one_way(path):
+    """A Waytrace recording of a drive the wrong way along the one-way I-95 at 30 m/s,
+    a point every 10 s: what a wrong one-way tag looks like."""
+    a, b = T.NODES[6003], T.NODES[6000]                 # the road is straight
+    n = max(1, int(T.rt.haversine(*a, *b) / 300))
+    pts = [(10 * i, a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(n + 1)]
+    T.write_recording(path, pts, start=T.T_DAY + timedelta(hours=7))
+
+
 def photos(path):
     """A photo list like Waytrace's, for the Timeline drive above: one on the route
     (used for matching and on the line), one with no location (placed on the line by
@@ -128,6 +137,7 @@ JOBS = [
                            "--line-only"], "Timeline.json;recs;photos.csv"),
     ("recording_kmls", ["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "kmlrecs", "--line"],
      "Timeline.json;kmlrecs"),
+    ("against_one_way", ["--track", "wrongway.csv", "--no-outlines"], "wrongway.csv"),
     ("recording_kml_track", ["--track", "kmlrecs/2026-10-30_09-01-00.kml", "--line-only", "--output", "k.kml"],
      "kmlrecs"),
 ]
@@ -161,7 +171,7 @@ def recording_kmls(path):
 
 
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
-          "kmlrecs": recording_kmls}
+          "kmlrecs": recording_kmls, "wrongway.csv": against_one_way}
 
 
 def main(out_dir):

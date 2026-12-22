@@ -106,7 +106,24 @@ public final class RoadNetwork {
         return src
     }
 
+    /// _source_lengths: `sources` in plain meters, without the cost factors.
+    func sourceLengths(_ c: Candidate) -> [Int64: Double] {
+        let e = edges[c.eid]
+        var src: [Int64: Double] = [e.v: e.length - c.s]
+        src[e.u] = c.s
+        return src
+    }
+
     func dijkstra(_ sources: [Int64: Double], _ cutoff: Double, _ targets: Set<Int64>?) -> ([Int64: Double], [Int64: (Int64, Int)?]) {
+        var none: [Int64: Double]?
+        return dijkstra(sources, cutoff, targets, meters: &none)
+    }
+
+    /// Cheapest costs from `sources`, up to `cutoff`. With `meters` (the sources' plain
+    /// distances, filled in for every node reached) the cutoff is the distance travelled
+    /// instead of its cost.
+    func dijkstra(_ sources: [Int64: Double], _ cutoff: Double, _ targets: Set<Int64>?,
+                  meters: inout [Int64: Double]?) -> ([Int64: Double], [Int64: (Int64, Int)?]) {
         var dist = sources
         var pred: [Int64: (Int64, Int)?] = [:]
         for n in sources.keys { pred[n] = .some(nil) }
@@ -121,11 +138,14 @@ public final class RoadNetwork {
                 remaining!.remove(n)
                 if remaining!.isEmpty { break }
             }
-            if d > cutoff { break }
+            if meters == nil && d > cutoff { break }
+            let here = meters?[n]
             for (m, cost, eid) in adj[n] ?? [] {
                 let nd = d + cost
-                if nd <= cutoff && nd < (dist[m] ?? .infinity) {
+                let far = here.map { $0 + edges[eid].length } ?? nd
+                if far <= cutoff && nd < (dist[m] ?? .infinity) {
                     dist[m] = nd
+                    if here != nil { meters![m] = far }
                     pred[m] = .some((n, eid))
                     heap.push(nd, m)
                 }
@@ -157,12 +177,37 @@ public final class RoadNetwork {
         return cands.map { arrivals(a, $0, dist).0 }
     }
 
+    /// route_costs_by_distance: (cost, meters) like routeCosts, but only the distance
+    /// travelled is limited, however much it costs (against a one-way street, say).
+    func routeCostsByDistance(_ a: Candidate, _ cands: [Candidate], _ cutoff: Double) -> [(cost: Double, far: Double)] {
+        var targets = Set<Int64>()
+        for c in cands { targets.insert(edges[c.eid].u); targets.insert(edges[c.eid].v) }
+        var meters: [Int64: Double]? = sourceLengths(a)
+        let (dist, _) = dijkstra(sources(a), cutoff, targets, meters: &meters)
+        return cands.map { c in
+            let (cost, entry) = arrivals(a, c, dist)
+            let far: Double
+            switch entry {
+            case .none: far = .infinity
+            case .direct: far = abs(c.s - a.s)
+            case .node(let n): far = meters![n]! + (n == edges[c.eid].u ? c.s : edges[c.eid].length - c.s)
+            }
+            return far <= cutoff ? (cost, far) : (.infinity, .infinity)
+        }
+    }
+
     typealias Piece = (way: Int64, p: XY, q: XY)
 
     /// route_path: straight pieces from a to b, plus the graph nodes passed through.
     func routePath(_ a: Candidate, _ b: Candidate, _ cutoff: Double) -> ([Piece]?, [Int64]) {
-        let (dist, pred) = dijkstra(sources(a), cutoff, [edges[b.eid].u, edges[b.eid].v])
-        let (cost, entry) = arrivals(a, b, dist)
+        let ends: Set<Int64> = [edges[b.eid].u, edges[b.eid].v]
+        var (dist, pred) = dijkstra(sources(a), cutoff, ends)
+        var (cost, entry) = arrivals(a, b, dist)
+        if cost == .infinity {                  // too expensive, but maybe not too far
+            var meters: [Int64: Double]? = sourceLengths(a)
+            (dist, pred) = dijkstra(sources(a), cutoff, ends, meters: &meters)
+            (cost, entry) = arrivals(a, b, dist)
+        }
         if cost == .infinity { return (nil, []) }
         let wa = edges[a.eid].way, wb = edges[b.eid].way
         guard case .node(let entryNode) = entry else { return ([(wa, XY(a.x, a.y), XY(b.x, b.y))], []) }
@@ -228,8 +273,12 @@ extension Tracks {
         }
         let vmax = TrackRules.vmax[trip.category] ?? 60
         typealias LayerT = (cands: [Candidate], scores: [Double], back: [Int]?)
+        typealias Waiting = (xy: XY, t: Stamp?, cands: [Candidate], emis: [Double])
         var chains: [[Candidate]] = [], layers: [LayerT] = []
-        var fails = 0, skipped = 0
+        var prev: (xy: XY, t: Stamp?) = (XY(0, 0), nil)     // the last point used
+        var waiting: [Waiting] = []             // points since then that couldn't be reached
+        var against = false                     // the last point needed a rescue
+        var skipped = 0
 
         func finish() {
             guard let last = layers.last else { return }
@@ -243,8 +292,56 @@ extension Tracks {
             chains.append(seq.reversed())
         }
 
-        var prevXY = XY(0, 0)
-        var prevT: Stamp?
+        /// Scores for a point following the last layer, or nil if it can't be reached.
+        /// Normally a route's cost has to be plausible; `byDistance` only asks that of the
+        /// distance travelled.
+        func step(_ prev: (xy: XY, t: Stamp?), _ o: Waiting, byDistance: Bool = false) -> LayerT? {
+            let gc = hypot(o.xy.x - prev.xy.x, o.xy.y - prev.xy.y)
+            let dt: Double? = (o.t != nil && prev.t != nil) ? o.t!.seconds(since: prev.t!) : nil
+            let beta = 4.0 + 0.15 * gc
+            let cutoff = 2.5 * gc + 400.0
+            var newScores = [Double](repeating: -.infinity, count: o.cands.count)
+            var back = [Int](repeating: 0, count: o.cands.count)
+            let (pCands, pScores, _) = layers[layers.count - 1]
+            for (i, pc) in pCands.enumerated() where pScores[i] != -.infinity {
+                let routes = byDistance ? net.routeCostsByDistance(pc, o.cands, cutoff)
+                    : net.routeCosts(pc, o.cands, cutoff).map { (cost: $0, far: $0) }
+                for (j, r) in routes.enumerated() where r.cost != .infinity {
+                    if let dt, dt > 0, r.far / dt > vmax * 1.5 { continue }
+                    let sc = pScores[i] - abs(r.cost - gc) / beta + o.emis[j]
+                    if sc > newScores[j] { newScores[j] = sc; back[j] = i }
+                }
+            }
+            if newScores.allSatisfy({ $0 == -.infinity }) { return nil }
+            return (o.cands, newScores, back)
+        }
+
+        /// The points in `waiting` couldn't be reached at a plausible cost. If the last of
+        /// them can be reached going no further than plausible, the trip really went that way
+        /// (against a one-way tag that's wrong, or that doesn't apply to bikes): add them.
+        /// False, with nothing changed, if not.
+        func rescue() -> Bool {
+            let kept = layers.count, before = prev
+            var missed = 0, reached = false
+            for o in waiting {
+                guard let layer = step(prev, o, byDistance: true) else {
+                    missed += 1
+                    reached = false
+                    continue
+                }
+                layers.append(layer)
+                prev = (o.xy, o.t)
+                reached = true
+            }
+            if !reached {
+                layers.removeSubrange(kept...)
+                prev = before
+                return false
+            }
+            skipped += missed
+            return true
+        }
+
         for o in obs {
             Pacing.tick()
             let radius = min(200, max(40, 4 * o.sigma))
@@ -252,42 +349,35 @@ extension Tracks {
             if cands.isEmpty { cands = net.candidates(o.x, o.y, radius * 2) }
             if cands.isEmpty { skipped += 1; continue }
             let emis = cands.map { -0.5 * pow($0.d / o.sigma, 2) }
+            let point: Waiting = (XY(o.x, o.y), o.t, cands, emis)
             if layers.isEmpty {
                 layers.append((cands, emis, nil))
-                prevXY = XY(o.x, o.y)
-                prevT = o.t
+                prev = (point.xy, point.t)
                 continue
             }
-            let (pCands, pScores, _) = layers[layers.count - 1]
-            let gc = hypot(o.x - prevXY.x, o.y - prevXY.y)
-            let dt: Double? = (o.t != nil && prevT != nil) ? o.t!.seconds(since: prevT!) : nil
-            let beta = 4.0 + 0.15 * gc
-            let cutoff = 2.5 * gc + 400.0
-            var newScores = [Double](repeating: -.infinity, count: cands.count)
-            var back = [Int](repeating: 0, count: cands.count)
-            for (i, pc) in pCands.enumerated() where pScores[i] != -.infinity {
-                for (j, cost) in net.routeCosts(pc, cands, cutoff).enumerated() where cost != .infinity {
-                    if let dt, dt > 0, cost / dt > vmax * 1.5 { continue }
-                    let sc = pScores[i] - abs(cost - gc) / beta + emis[j]
-                    if sc > newScores[j] { newScores[j] = sc; back[j] = i }
-                }
+            if let layer = step(prev, point) {
+                skipped += waiting.count                    // stray points
+                waiting = []
+                against = false
+                layers.append(layer)
+                prev = (point.xy, point.t)
+                continue
             }
-            if newScores.allSatisfy({ $0 == -.infinity }) {
-                fails += 1
-                if fails <= 2 {                      // probably a stray point: skip it
-                    skipped += 1
-                    continue
-                }
+            waiting.append(point)
+            if waiting.count <= 2 && !against { continue }  // probably a stray point
+            against = rescue()
+            if against {
+                waiting = []
+            } else if waiting.count > 2 {
+                skipped += waiting.count - 1
                 finish()
                 layers = [(cands, emis, nil)]
-                fails = 0
-            } else {
-                fails = 0
-                layers.append((cands, newScores, back))
+                prev = (point.xy, point.t)
+                waiting = []
             }
-            prevXY = XY(o.x, o.y)
-            prevT = o.t
         }
+        // A trip of a few far-apart points has nothing else to go on.
+        if !waiting.isEmpty && !(layers.count == 1 && rescue()) { skipped += waiting.count }
         finish()
 
         var lines: [TaggedLine] = [], pathNodes: [Int64] = [], wayIDs = Set<Int64>()

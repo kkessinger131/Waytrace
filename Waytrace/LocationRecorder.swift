@@ -75,6 +75,7 @@ final class LocationRecorder: NSObject, ObservableObject {
     private let motion = MotionWatch()
     private var stillness: StillnessDetector?
     private var tickTimer: Timer?
+    private var liveBackup = LiveBackup(last: .distantPast)
     private static let restRegionID = "waytrace.resting"
 
     private enum Key {
@@ -208,6 +209,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         lastSaved = existing.last.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
         turns.reset()
         policy = SamplingPolicy.current
+        liveBackup = LiveBackup(last: .distantPast)     // interrupted: copy it soon
         startUpdates()
         isRecording = true
         logGapOnResume(url: url, lastPoint: existing.last)
@@ -306,6 +308,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         stats = Stats()
         segment = 0
         log = RecordingLog()
+        liveBackup = LiveBackup(last: Date())
         UserDefaults.standard.set(url.lastPathComponent, forKey: Key.activeSession)
         writeHeartbeat()
         libraryRevision += 1
@@ -392,6 +395,15 @@ final class LocationRecorder: NSObject, ObservableObject {
         writeHeartbeat()
         noteBattery()
         if let e = stillness?.tick(Date()) { handle(e) }
+        backUpInProgress()
+    }
+
+    /// Copies the recording so far (its KML) to the backup folder when it's time (LiveBackup).
+    private func backUpInProgress() {
+        guard let url = sessionURL,
+              liveBackup.isDue(now: Date(), points: points.count, stopped: stillness?.isResting == true),
+              Backup.shared.backUp(reason: "while recording", inProgress: url) else { return }
+        liveBackup.started(now: Date(), points: points.count)
     }
 
     /// Notes the battery in the recording's log (when it changed, or `force`), for the

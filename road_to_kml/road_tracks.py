@@ -1601,7 +1601,9 @@ class RoadNetwork:
     def _cost_factors(self, tags, hw):
         """Cost multipliers for (forward, backward) travel along a way.
         Going against a one-way street is allowed but expensive, so a bad
-        one-way tag or a mislabelled trip can't derail the whole match."""
+        one-way tag or a mislabelled trip can't derail the whole match
+        (match_trip's `rescue` covers stretches where the expense alone
+        would rule it out)."""
         base = 1.5 if self.category == "other" and hw in _PED_TYPES else 1.0
         if self.category in ("drive", "other"):
             base *= ROAD_CLASS_COST.get(hw, 1.0)
@@ -1653,7 +1655,15 @@ class RoadNetwork:
         src[u] = min(src.get(u, math.inf), c.s * bwd)
         return src
 
-    def _dijkstra(self, sources, cutoff, targets=None):
+    def _source_lengths(self, c):
+        """_sources in plain meters, without the cost factors."""
+        u, v, _, length, _, _ = self.edges[c.eid]
+        return {v: length - c.s, u: c.s}
+
+    def _dijkstra(self, sources, cutoff, targets=None, meters=None):
+        """Cheapest costs from `sources`, up to `cutoff`. With `meters` (the
+        sources' plain distances, filled in for every node reached) the cutoff
+        is the distance travelled instead of its cost."""
         dist = dict(sources)
         pred = {n: None for n in sources}
         heap = [(d, n) for n, d in sources.items()]
@@ -1669,12 +1679,15 @@ class RoadNetwork:
                 remaining.discard(n)
                 if not remaining:
                     break
-            if d > cutoff:
+            if meters is None and d > cutoff:
                 break
             for m, cost, eid in self.adj.get(n, ()):
                 nd = d + cost
-                if nd <= cutoff and nd < dist.get(m, math.inf):
+                far = nd if meters is None else meters[n] + self.edges[eid][3]
+                if far <= cutoff and nd < dist.get(m, math.inf):
                     dist[m] = nd
+                    if meters is not None:
+                        meters[m] = far
                     pred[m] = (n, eid)
                     heapq.heappush(heap, (nd, m))
         return dist, pred
@@ -1703,12 +1716,34 @@ class RoadNetwork:
         dist, _ = self._dijkstra(self._sources(a), cutoff, targets)
         return [self._arrivals(a, c, dist)[0] for c in cands]
 
+    def route_costs_by_distance(self, a, cands, cutoff):
+        """[(cost, meters)] like route_costs, but only the distance travelled
+        is limited, however much it costs (against a one-way street, say)."""
+        targets = {n for c in cands for n in self.edges[c.eid][:2]}
+        meters = self._source_lengths(a)
+        dist, _ = self._dijkstra(self._sources(a), cutoff, targets, meters)
+        out = []
+        for c in cands:
+            cost, entry = self._arrivals(a, c, dist)
+            if entry is None:
+                far = math.inf
+            elif entry == "direct":
+                far = abs(c.s - a.s)
+            else:
+                u, _, _, length, _, _ = self.edges[c.eid]
+                far = meters[entry] + (c.s if entry == u else length - c.s)
+            out.append((cost, far) if far <= cutoff else (math.inf, math.inf))
+        return out
+
     def route_path(self, a, b, cutoff):
         """Straight pieces [(way_id, (x1,y1), (x2,y2))] from a to b, plus the
         graph nodes passed through."""
-        dist, pred = self._dijkstra(self._sources(a), cutoff,
-                                    {self.edges[b.eid][0], self.edges[b.eid][1]})
+        ends = {self.edges[b.eid][0], self.edges[b.eid][1]}
+        dist, pred = self._dijkstra(self._sources(a), cutoff, ends)
         cost, entry = self._arrivals(a, b, dist)
+        if cost == math.inf:                    # too expensive, but maybe not too far
+            dist, pred = self._dijkstra(self._sources(a), cutoff, ends, self._source_lengths(a))
+            cost, entry = self._arrivals(a, b, dist)
         if cost == math.inf:
             return None, []
         wa, wb = self.edges[a.eid][2], self.edges[b.eid][2]
@@ -1756,7 +1791,7 @@ def match_trip(net, trip, log=print):
 
     vmax = _VMAX.get(trip.category, 60.0)
     chains, layers = [], []          # layers: [(cands, scores, back)]
-    fails = skipped = 0
+    skipped = 0
 
     def finish():
         if not layers:
@@ -1771,7 +1806,59 @@ def match_trip(net, trip, log=print):
         seq.reverse()
         chains.append(seq)
 
-    prev_xy = prev_t = None
+    def step(prev, xy, t, cands, emis, by_distance=False):
+        """Scores for a point following layers[-1], or None if it can't be
+        reached. Normally a route's cost has to be plausible; by_distance only
+        asks that of the distance travelled."""
+        (px, py), pt = prev
+        gc = math.hypot(xy[0] - px, xy[1] - py)
+        dt = (t - pt).total_seconds() if (t and pt) else None
+        beta = 4.0 + 0.15 * gc
+        cutoff = 2.5 * gc + 400.0
+        new_scores = [-math.inf] * len(cands)
+        back = [0] * len(cands)
+        p_cands, p_scores, _ = layers[-1]
+        for i, pc in enumerate(p_cands):
+            if p_scores[i] == -math.inf:
+                continue
+            routes = (net.route_costs_by_distance(pc, cands, cutoff) if by_distance
+                      else [(c, c) for c in net.route_costs(pc, cands, cutoff)])
+            for j, (cost, far) in enumerate(routes):
+                if cost == math.inf:
+                    continue
+                if dt and dt > 0 and far / dt > vmax * 1.5:
+                    continue
+                sc = p_scores[i] - abs(cost - gc) / beta + emis[j]
+                if sc > new_scores[j]:
+                    new_scores[j], back[j] = sc, i
+        if all(s == -math.inf for s in new_scores):
+            return None
+        return cands, new_scores, back
+
+    def rescue():
+        """The points in `waiting` couldn't be reached at a plausible cost. If
+        the last of them can be reached going no further than plausible, the
+        trip really went that way (against a one-way tag that's wrong, or that
+        doesn't apply to bikes): add them. False, with nothing changed, if not."""
+        nonlocal prev, skipped
+        kept, before, missed = len(layers), prev, 0
+        for xy, t, cands, emis in waiting:
+            layer = step(prev, xy, t, cands, emis, by_distance=True)
+            if layer is None:
+                missed += 1
+                continue
+            layers.append(layer)
+            prev = (xy, t)
+        if layer is None:
+            del layers[kept:]
+            prev = before
+            return False
+        skipped += missed
+        return True
+
+    prev = None                         # ((x, y), t) of the last point used
+    waiting = []                        # points since then that couldn't be reached
+    against = False                     # the last point needed a rescue
     for x, y, t, sigma in obs:
         radius = min(200.0, max(40.0, 4 * sigma))
         cands = net.candidates(x, y, radius) or net.candidates(x, y, radius * 2)
@@ -1781,38 +1868,29 @@ def match_trip(net, trip, log=print):
         emis = [-0.5 * (c.d / sigma) ** 2 for c in cands]
         if not layers:
             layers.append((cands, emis, None))
-            prev_xy, prev_t = (x, y), t
+            prev = ((x, y), t)
             continue
-        p_cands, p_scores, _ = layers[-1]
-        gc = math.hypot(x - prev_xy[0], y - prev_xy[1])
-        dt = (t - prev_t).total_seconds() if (t and prev_t) else None
-        beta = 4.0 + 0.15 * gc
-        cutoff = 2.5 * gc + 400.0
-        new_scores = [-math.inf] * len(cands)
-        back = [0] * len(cands)
-        for i, pc in enumerate(p_cands):
-            if p_scores[i] == -math.inf:
-                continue
-            for j, cost in enumerate(net.route_costs(pc, cands, cutoff)):
-                if cost == math.inf:
-                    continue
-                if dt and dt > 0 and cost / dt > vmax * 1.5:
-                    continue
-                sc = p_scores[i] - abs(cost - gc) / beta + emis[j]
-                if sc > new_scores[j]:
-                    new_scores[j], back[j] = sc, i
-        if all(s == -math.inf for s in new_scores):
-            fails += 1
-            if fails <= 2:                      # probably a stray point: skip it
-                skipped += 1
-                continue
+        layer = step(prev, (x, y), t, cands, emis)
+        if layer is not None:
+            skipped += len(waiting)             # stray points
+            waiting, against = [], False
+            layers.append(layer)
+            prev = ((x, y), t)
+            continue
+        waiting.append(((x, y), t, cands, emis))
+        if len(waiting) <= 2 and not against:   # probably a stray point
+            continue
+        against = rescue()
+        if against:
+            waiting = []
+        elif len(waiting) > 2:
+            skipped += len(waiting) - 1
             finish()
             layers = [(cands, emis, None)]
-            fails = 0
-        else:
-            fails = 0
-            layers.append((cands, new_scores, back))
-        prev_xy, prev_t = (x, y), t
+            prev, waiting = ((x, y), t), []
+    # A trip of a few far-apart points has nothing else to go on.
+    if waiting and not (len(layers) == 1 and rescue()):
+        skipped += len(waiting)
     finish()
 
     lines, path_nodes, way_ids = [], [], set()

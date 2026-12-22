@@ -92,6 +92,79 @@ final class MatchingTests: XCTestCase {
 
 /// US 1 -> MD 410: with a point a minute, a smoothed Timeline point drifting toward a side
 /// street used to pull the match through Sheridan St and 44th Ave.
+/// Going against a one-way tag (a wrong tag, or a bike in a contraflow lane nobody tagged)
+/// used to lose the whole stretch once the points were far apart.
+final class AgainstOneWayTests: XCTestCase {
+    private func ll(_ x: Double, _ y: Double = 0) -> LatLon {
+        (World.LAT0 + y / 111_000, World.LON0 + x / (111_000 * cos(World.LAT0 * .pi / 180)))
+    }
+
+    /// 4 km of road, a node every 200 m, tagged differently from node to node.
+    private func net(_ category: String, _ stretches: [(Int, Int, Tags)], side: Tags? = nil) -> RoadNetwork {
+        var nodes: [Int64: LatLon] = [:]
+        for i in 0...20 { nodes[Int64(i)] = ll(Double(i) * 200) }
+        var ways = stretches.enumerated().map { k, s in
+            NetWay(id: Int64(k + 1), tags: ["highway": "secondary", "name": "Main St"].merging(s.2) { $1 },
+                   nodes: (s.0...s.1).map { Int64($0) })
+        }
+        if let side {
+            nodes[1000] = ll(2000, 420)
+            ways.append(NetWay(id: 90, tags: ["highway": "secondary", "name": "Side St"].merging(side) { $1 }, nodes: [10, 1000]))
+        }
+        return RoadNetwork(ways, nodes, category: category, utm: UTM(longitudes: [World.LON0]))
+    }
+
+    private func trip(_ category: String, _ xy: [(Double, Double)], _ secs: Double) -> Trip {
+        let t0 = stamp(2026, 10, 30, 9, 0, offsetHours: -4)
+        return Trip(category, xy.enumerated().map { i, p in
+            let q = ll(p.0, p.1)
+            return TrackPoint(t0.adding(seconds: secs * Double(i)), q.lat, q.lon, 5, nil, "x")
+        })
+    }
+
+    private func length(_ r: MatchResult) -> Double { r.lines.reduce(0) { $0 + $1.line.length } }
+
+    func testTheStretchIsKept() throws {
+        for (category, speed, secs) in [("drive", 8.0, 10.0), ("drive", 20, 10), ("drive", 30, 10), ("drive", 25, 60),
+                                        ("bike", 4, 10), ("bike", 6, 10), ("bike", 9, 10), ("other", 32, 10)] {
+            let n = Int(4000 / (speed * secs))
+            let xy = (0...n).map { (Double($0) * speed * secs, 3.0) }
+            for tags in [["oneway": "-1"], [:]] as [Tags] {
+                let r = try Tracks.matchTrip(net(category, [(0, 20, tags)]), trip(category, xy, secs))
+                XCTAssertEqual(length(r), Double(n) * speed * secs, accuracy: 25, "\(category) \(speed) m/s \(tags)")
+                XCTAssertEqual([r.breaks, r.skipped, r.used], [0, 0, n + 1], "\(category) \(speed) m/s \(tags)")
+            }
+        }
+    }
+
+    func testOnlyAMiddleStretchIsAgainst() throws {
+        let r = try Tracks.matchTrip(net("drive", [(0, 7, [:]), (7, 13, ["oneway": "-1"]), (13, 20, [:])]),
+                                     trip("drive", (0..<17).map { (Double($0) * 250, 3) }, 10))
+        XCTAssertEqual(length(r), 4000, accuracy: 25)
+        XCTAssertEqual([r.breaks, r.skipped], [0, 0])
+    }
+
+    func testAStrayPointIsStillSkipped() throws {
+        // One point lands on a side street only reachable up its one-way: ignored, not visited.
+        var xy = (0..<17).map { (Double($0) * 250, 3.0) }
+        xy[8] = (2000, 400)
+        let r = try Tracks.matchTrip(net("drive", [(0, 20, [:])], side: ["oneway": "-1"]), trip("drive", xy, 10))
+        XCTAssertEqual(TrackFixtures.names(r), ["Main St"])
+        XCTAssertEqual(r.skipped, 1)
+        XCTAssertEqual(length(r), 4000, accuracy: 25)
+    }
+
+    func testImpossibleJumpsStillBreak() throws {
+        // 3 km further on 10 s later: not one trip, whichever way the road runs.
+        let xy: [(Double, Double)] = [0, 150, 300, 3400, 3550, 3700, 3850].map { ($0, 3) }
+        for tags in [["oneway": "-1"], [:]] as [Tags] {
+            let r = try Tracks.matchTrip(net("drive", [(0, 20, tags)]), trip("drive", xy, 10))
+            XCTAssertEqual([r.breaks, r.skipped], [1, 2], "\(tags)")
+            XCTAssertLessThan(length(r), 1000, "\(tags)")
+        }
+    }
+}
+
 final class CornerCutTests: XCTestCase {
     let LAT0 = 38.9660, LON0 = -76.9375
 

@@ -248,10 +248,10 @@ downloaded). Manual runs only notify if you've left the app.
 ## Backup to iCloud Drive
 
 Settings › Backup › **Choose a folder in iCloud Drive…** (make one first, e.g.
-iCloud Drive › Waytrace). Only KML files are copied: each finished
-recording's KML into `Recordings/` and the road maps into `Road KML/`, at STOP
-(once the recording's KML is written), after each Road to KML run, and with
-**Back up now**. A recording's CSV and log stay on the phone. Only changed
+iCloud Drive › Waytrace). Only KML files are copied: each recording's KML into
+`Recordings/` and the road maps into `Road KML/`, at STOP (once the recording's
+KML is written), after each Road to KML run, and with **Back up now**. A
+recording's CSV and log stay on the phone. Only changed
 files are copied, and nothing is ever deleted from the backup (CSV and log
 files copied by earlier versions stay there until you delete them in Files).
 
@@ -262,8 +262,20 @@ photos and videos taken during the recording as points on the line. It's made
 when you press STOP (or at midnight, with "Start a new file each day"), once
 the walking/driving labels are filled in, and made again if you fill the
 labels in later. **Back up now** also makes one for any finished recording
-that doesn't have one, or whose KML is older than the recording. The recording
-in progress isn't copied until you press STOP.
+that doesn't have one, or whose KML is older than the recording.
+
+**The recording in progress** is copied too, as a KML of what it has so far:
+every 30 minutes while you're on the move, 10 minutes or more after the last
+copy once the GPS is resting (you've stopped somewhere), soon after Waytrace
+picks up again from an interruption, and with **Back up now**. Nothing is
+copied while no points are being added, so a night at home uploads nothing. The
+file has the recording's usual name, and its title inside says "in progress, up
+to" the time of its last point; the finished KML replaces it at STOP. It's a
+normal recording KML, so if it's all you have left, `--recordings` reads it. It
+never counts as the finished one, so it can't make a recording eligible for
+**Delete backed-up recordings**. A KML is about 1 KB per point (some 400 KB for
+an hour on the move) and is copied whole each time, which is why it isn't done
+more often.
 
 **Delete backed-up recordings…** (Settings › Backup) frees space on the phone.
 It deletes only recordings that ended **7 or more days ago** and whose KML is
@@ -443,11 +455,11 @@ stay in step.
 | `LocationRecorder.swift` | Core Location setup, the 10 s / 10 m sampling and turn points, the battery log, relaunch and resume |
 | `SamplingPolicy.swift` | The sampling settings and their defaults |
 | `TrackStore.swift` | One CSV per recording in Documents/Tracks, appended per point |
-| `RecordingKML.swift` | Each finished recording's line KML (with photos), saved beside its CSV; the only file of a recording the backup keeps |
+| `RecordingKML.swift` | Each recording's line KML (with photos), saved beside its CSV, finished or so far; the only file of a recording the backup keeps |
 | `TrackPoint.swift` | The point model, CSV format, time formats, distance maths |
 | `MotionAnnotator.swift` | Walking/driving labels from Core Motion history |
 | `Exporter.swift` | KML, Records.json, GPX, CSV and photo-map writers |
-| `Logic/` | Rules without any iOS dependency, tested on their own: `StillnessDetector` (when the GPS rests and wakes), `TurnDetector`, `RecordingLog` (gaps, rests, battery), `PhotoPlacer`, `PhotoPath` (the Photos tab's KML), `Cleanup` (which recordings may be deleted), `DailyPlan`, `SigningInfo`, `RunSummary`, `BackgroundPacer` |
+| `Logic/` | Rules without any iOS dependency, tested on their own: `StillnessDetector` (when the GPS rests and wakes), `TurnDetector`, `RecordingLog` (gaps, rests, battery), `PhotoPlacer`, `PhotoPath` (the Photos tab's KML), `Cleanup` (which recordings may be deleted), `LiveBackup` (when the recording in progress is copied), `DailyPlan`, `SigningInfo`, `RunSummary`, `BackgroundPacer` |
 | `MotionWatch.swift` | Live activity and step count while recording, for resting the GPS |
 | `DailyRoads.swift` | The automatic daily road map |
 | `Backup.swift` | Copies to the iCloud Drive folder, and deletes backed-up recordings from the phone |
@@ -463,4 +475,4 @@ stay in step.
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid and offline fakes; the cross-check and alias parity tests |
 | `WaytraceTests/` | The app's tests (run on a simulator) |
 | `road_to_kml/` | Copies of the Python scripts, for the cross-check |
-| `Waytrace/Assets.xcassets`, `Design/AppIcon.svg` | The app icon (default, dark and tinted) and its source drawing |
+| `Waytrace/Assets.xcassets`, `Design/` | The app icon (default, dark and tinted), and `make_icon.py`, which draws it and `AppIcon.svg` |

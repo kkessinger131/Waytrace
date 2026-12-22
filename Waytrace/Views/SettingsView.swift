@@ -120,7 +120,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Backup")
                 } footer: {
-                    Text("Copies each finished recording's KML (its line, every point and the photos) into Recordings/ and road maps into Road KML/ inside the folder: when you press STOP, after each Road to KML run, and with Back up now. A recording's CSV and log stay on this iPhone. Make a folder such as iCloud Drive › Waytrace and pick it here.")
+                    Text("Copies each recording's KML (its line, every point and the photos) into Recordings/ and road maps into Road KML/ inside the folder: when you press STOP, after each Road to KML run, and with Back up now. While you're recording, what you have so far is copied every 30 minutes, or sooner once you've stopped somewhere. A recording's CSV and log stay on this iPhone. Make a folder such as iCloud Drive › Waytrace and pick it here.")
                 }
 
                 Section {
