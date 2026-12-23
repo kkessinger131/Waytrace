@@ -91,6 +91,11 @@ def flight_off(path):
     T.write_recording(path, T.flight_day("AAL731", air=False, wait=6000))
 
 
+def flight_taxi(path):
+    """One of two flights that left a minute apart, with the taxiing at both ends."""
+    T.write_recording(path, T.flight_day("UAL2400", wait=1500, taxiing=True))
+
+
 def flight_early(path):
     """At DCA just as long, but with points in the air, which settle it."""
     T.write_recording(path, T.flight_day("AAL731", wait=6000))
@@ -169,6 +174,7 @@ JOBS = [
      "Timeline.json;kmlrecs"),
     ("against_one_way", ["--track", "wrongway.csv", "--no-outlines"], "wrongway.csv"),
     ("flights", ["--track", "flight.csv", "--flights", "--no-outlines"], "flight.csv"),
+    ("flights_taxi", ["--track", "taxi.csv", "--flights", "--no-outlines"], "taxi.csv"),
     ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
     ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
     ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
@@ -209,12 +215,12 @@ def recording_kmls(path):
 
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
-          "flight.csv": flight_window, "off.csv": flight_off, "early.csv": flight_early, "redeye.json": redeye}
+          "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early, "redeye.json": redeye}
 
 
 def flight_log(text):
     """The log's lines about flights (both versions word them the same)."""
-    keep = ("  Flight", "  It was", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
+    keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
     return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} ", x))]
 
 

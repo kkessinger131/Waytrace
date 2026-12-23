@@ -279,7 +279,7 @@ extension RoadToKML {
             }
             let hops = Flights.findHops(read.points, eve: read.eve)
             if o.flights { flights = try findFlights(hops) }
-            read.points = Flights.withoutAir(read.points, hops)
+            read.points = Flights.withoutAir(read.points, hops, log: { [unowned self] in self.log($0) })
             trips = Tracks.tripsFromPoints(read.points, read.activities, read.visits, travelModes: travel,
                                            log: { [unowned self] in self.log($0) })
             if !trips.isEmpty && !photos.isEmpty {

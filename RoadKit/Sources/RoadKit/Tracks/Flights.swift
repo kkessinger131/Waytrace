@@ -93,6 +93,11 @@ enum Flights {
     static let timeSlop: TimeInterval = 5 * 60
     static let looseS = 3.0 * 3600
     static let fitM = 15_000.0
+    /// ...and another flight's more than twice as far off, plus this.
+    static let clearM = 500.0
+    /// Faster than this (m/s) at the airport is the plane taxiing; walking this far (m) says you're
+    /// off the plane, or not on it yet.
+    static let walkSpeed = 2.5, walkM = 150.0
     static let tooOld = "too long ago: FlightAware's Personal plan goes back 10 days. For an older flight, "
         + "save its KML from flightaware.com (View track log > Google Earth)"
 
@@ -229,17 +234,50 @@ enum Flights {
         return hops
     }
 
-    /// without_air: the points, less those in the air (which could otherwise match roads below).
-    static func withoutAir(_ points: [TrackPoint], _ hops: [Hop]) -> [TrackPoint] {
+    /// without_air: the points, less those on the plane, in the air and taxiing (they could
+    /// otherwise match the roads below, or the airport's own).
+    static func withoutAir(_ points: [TrackPoint], _ hops: [Hop], log: (String) -> Void = { _ in }) -> [TrackPoint] {
         guard hops.contains(where: { !$0.air.isEmpty }) else { return points }
-        return points.filter { p in
-            guard let t = p.t else { return true }
-            return !hops.contains { $0.start.t! < t && t < $0.end.t! }
+        let timed = points.filter { $0.t != nil }.enumerated()
+            .sorted { ($0.element.t!, $0.offset) < ($1.element.t!, $1.offset) }.map(\.element)
+        let spans = hops.map { h -> (Stamp, Stamp) in
+            if h.air.isEmpty { return (h.start.t!, h.end.t!) }
+            return (taxi([h.start] + timed.reversed().filter { $0.t! < h.start.t! }).t!,
+                    taxi([h.end] + timed.filter { $0.t! > h.end.t! }).t!)
         }
+        let kept = points.filter { p in
+            guard let t = p.t else { return true }
+            return !spans.contains { $0.0 < t && t < $0.1 }
+        }
+        log("  Left out of the roads: \(points.count - kept.count) point(s) from the flight, in the air and taxiing.")
+        return kept
+    }
+
+    /// The last of these points that was still on the plane. They lead away from the runway:
+    /// run[0] is the last point before the take-off (then back in time) or the first after the
+    /// landing. The plane is anything fast, or that the phone took for driving or cycling, up to
+    /// the first walkM on foot. Going far from the airport first means we can't tell: run[0].
+    static func taxi(_ run: [TrackPoint]) -> TrackPoint {
+        var last = 0, since = 0
+        func vehicle(_ p: TrackPoint) -> Bool { ["drive", "bike"].contains(TrackRules.category(p.mode)) }
+        for i in run.indices.dropFirst() {
+            let a = run[i - 1], b = run[i]
+            if Tracks.haversine(run[0].lat, run[0].lon, b.lat, b.lon) > airportM { return run[0] }
+            let m = Tracks.haversine(a.lat, a.lon, b.lat, b.lon), s = abs(b.t!.date.timeIntervalSince(a.t!.date))
+            if m > walkSpeed * s || vehicle(b) {
+                last = i
+                since = i
+            } else if vehicle(a) {
+                since = i
+            } else if Tracks.haversine(run[since].lat, run[since].lon, b.lat, b.lon) >= walkM {
+                break
+            }
+        }
+        return run[last]
     }
 
     /// fits: do the points recorded in the air follow this track? nil if there's nothing to go on.
-    static func fits(_ hop: Hop, _ track: [FlightPosition]) -> Bool? {
+    static func distanceOff(_ hop: Hop, _ track: [FlightPosition]) -> Double? {
         let line = track.filter { $0.time != nil }
         var off: [Double] = []
         for k in stride(from: 0, to: hop.air.count, by: max(1, hop.air.count / 50)) {
@@ -251,8 +289,7 @@ enum Flights {
                 break
             }
         }
-        if off.isEmpty { return nil }
-        return off.sorted()[off.count / 2] <= fitM
+        return off.isEmpty ? nil : off.sorted()[off.count / 2]
     }
 }
 
@@ -409,10 +446,17 @@ extension RoadToKML {
         if found.count == 1 && flightSaved(found[0]) { return (found[0], nil, []) }
         let choices = found.sorted { ($0.off!, $0.id) < ($1.off!, $1.id) }.map(\.choice)
         if !hop.air.isEmpty {
+            var close: [(off: Double, flight: Flight, track: [FlightPosition])] = []
             for f in found.prefix(4) {
                 let track = try flightTrack(f)
-                let ok = Flights.fits(hop, track)
-                if ok == true || (ok == nil && found.count == 1) { return (f, track, []) }
+                if let off = Flights.distanceOff(hop, track) ?? (found.count == 1 ? 0 : nil), off <= Flights.fitM {
+                    close.append((off, f, track))
+                }
+            }
+            close.sort { $0.off < $1.off }
+            // Flights a minute or two apart fly nearly the same path: the right one is far closer.
+            if let best = close.first, close.count == 1 || close[1].off > 2 * best.off + Flights.clearM {
+                return (best.flight, best.track, [])
             }
             return (nil, nil, choices)
         }

@@ -413,9 +413,11 @@ matching and batches. It needs a network connection for the map data.
   more between two airports, with points in the air or a break of 20 minutes or
   more (phone off). Waytrace looks up the nonstop flights between those
   airports and keeps the ones that took off and landed when you did; points
-  recorded in the air must also lie along the flight's path. If exactly one
+  recorded in the air must also lie along the flight's path, far more closely
+  than along any other flight's. If exactly one
   fits, it's saved; if several do, the run lists them and you tap the right
-  one. Points in the air never go into the road matching.
+  one. Points on the plane, in the air or taxiing, never go into the road
+  matching.
 - **Flight** does the same for one flight by its number and the day it left
   (`--flight`).
 - **The FlightAware key:** flights come from FlightAware's AeroAPI, which needs
@@ -451,7 +453,7 @@ Every GitHub build runs:
 - **road_to_kml.py's own tests** (`road_to_kml/test_road_to_kml.py`, offline).
 - **RoadKit's tests** (`cd RoadKit && swift test`): the port of
   test_road_to_kml.py with the same synthetic DC street grid and fakes.
-- **The cross-check**: `road_to_kml/crosscheck.py` runs 32 jobs through the
+- **The cross-check**: `road_to_kml/crosscheck.py` runs 33 jobs through the
   Python script (named roads, outlines, ramps, clips, TIGER/Line, Timeline and
   Waytrace-recording tracks, flights with stand-in FlightAware answers), and `CrossCheckTests` runs the same jobs through
   the Swift port and checks both draw the same road surface, file name and

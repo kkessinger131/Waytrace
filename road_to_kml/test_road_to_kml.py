@@ -1878,6 +1878,9 @@ FA_FLIGHTS = [
     fa_flight("AAL731", "DCA", "ORD", utc(30, 16, 30), utc(30, 18, 20)),
     fa_flight("UAL1204", "DCA", "ORD", utc(30, 18, 10), utc(30, 20, 0)),
     fa_flight("UAL600", "DCA", "ORD", utc(30, 15, 30), utc(30, 17, 20), cancelled=True),
+    # a minute apart, the second a little slower
+    fa_flight("UAL2400", "DCA", "ORD", utc(30, 21, 0), utc(30, 22, 50)),
+    fa_flight("AAL2401", "DCA", "ORD", utc(30, 21, 1), utc(30, 22, 52)),
     fa_flight("SWA528", "DFW", "DCA", utc(29, 13, 0), utc(29, 15, 45)),
     fa_flight("SWA528", "DCA", "ORD", utc(29, 17, 0), utc(29, 18, 55)),
     fa_flight("AAL2177", "DFW", "SFO", utc(30, 21, 0), utc(31, 0, 40)),
@@ -1943,9 +1946,19 @@ def install_flightaware():
     return fake
 
 
-def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True):
+def taxi(t0, lat, lon, north, east, labels, step=10):
+    """A plane taxiing at 7 m/s (with a stop halfway), with the phone's guesses at what it is."""
+    pts, t = [], t0
+    for i, a in enumerate(labels):
+        pts.append((t, lat + north * 70 * i / 111320, lon + east * 70 * i / (111320 * math.cos(math.radians(lat))), 9.0, a))
+        t += 400 if i == len(labels) // 2 else step
+    return pts
+
+
+def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True, taxiing=False):
     """A recording of a drive in northwest DC, waiting at DCA, a flight (with or without points
-    in the air) and walking around ORD: (seconds after 09:00 EDT, lat, lon, accuracy, activity)."""
+    in the air) and walking around ORD: (seconds after 09:00 EDT, lat, lon, accuracy, activity).
+    `taxiing`: with the taxiing at both ends too."""
     f = next(f for f in FA_FLIGHTS if f["ident"] == ident)
     off, on = ((rf._t(f[k]) - T_DAY).total_seconds() for k in ("actual_off", "actual_on"))
     pts = [(s, la, lo, 5.0, "automotive") for s, la, lo in drive_along([(0, 0), (0, 3), (4, 3)], 60, secs_per_point=5)] if drive else []
@@ -1958,6 +1971,10 @@ def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True):
                 continue                                   # no signal away from the window for a while
             lat, lon, _ = fly("DCA", "ORD", i / n)
             pts.append((off + (on - off) * i / n, lat + 0.0004, lon - 0.0003, 20.0, "stationary"))
+    if taxiing:
+        out = taxi(0, dca[1] + 0.0021, dca[2] - 0.0035, 0, 1, ["walking"] * 3 + ["automotive"] * 9)
+        pts += [(off - 30 - out[-1][0] + t, *rest) for t, *rest in out]
+        pts += taxi(on + 40, ord_[1] + 0.004, ord_[2] + 0.012, -0.5, 0, ["automotive"] * 4 + ["walking"] * 2 + ["cycling"] * 4)
     pts += [(on + late + 20 * i, ord_[1] - 0.0002 * i, ord_[2] + 0.012, 10.0, "walking") for i in range(12)]
     return pts
 
@@ -2053,6 +2070,38 @@ class FlightTests(TempDirTest):
         hop, = rf.find_hops(self.points(pts))
         flight, track, choices = rf.identify(hop, "k", log=lambda s: None)
         return rf.flight_name(flight) if flight else None, [c.ident for c in choices]
+
+    def test_taxiing_is_left_out_of_the_roads(self):
+        day = flight_day(taxiing=True)
+        points = self.points(day)
+        hops = rf.find_hops(points)
+        self.assertEqual([(h.origins[0][0], h.dests[0][0]) for h in hops], [("DCA", "ORD")])
+        log = []
+        left = rf.without_air(points, hops, log.append)
+        walked = [p for p in left if p.mode == "WALKING"]
+        self.assertEqual(len(walked), 8 + 1 + 12, "waiting, the first point on the plane and walking around ORD")
+        drives = [p for p in left if rt.mode_category(p.mode) in ("drive", "bike")]
+        self.assertEqual(len(drives), len(flight_day(air=False)) - 8 - 12 + 1, "the drive to the airport, and the gate at ORD")
+        self.assertEqual(log, [f"  Left out of the roads: {len(points) - len(left)} point(s) from the flight, in the air and taxiing."])
+
+    def test_taxiing_never_takes_a_drive_with_it(self):
+        t = lambda s: T_DAY + timedelta(seconds=s)                          # noqa: E731
+        pt = lambda s, north, mode: rt.TrackPoint(t(s), 40.0 + north / 111320, -80.0, 8.0, mode, "x")      # noqa: E731
+        plane = [pt(10 * i, 60 * i, "IN_VEHICLE") for i in range(10)]
+        # off the plane, a walk through the terminal, and a drive home
+        walk = [pt(300 + 20 * i, 540 + 25 * i, "WALKING") for i in range(10)]
+        car = [pt(700 + 10 * i, 800 + 150 * i, "IN_VEHICLE") for i in range(80)]
+        self.assertEqual(rf._taxi(plane + walk + car), plane[-1])
+        # straight from the plane into a car: can't tell them apart, so nothing goes
+        self.assertEqual(rf._taxi(plane + car), plane[0])
+        # the recording was stopped at the gate, or began there
+        self.assertEqual(rf._taxi(plane), plane[-1])
+        self.assertEqual(rf._taxi(plane[:1]), plane[0])
+
+    def test_two_flights_a_minute_apart(self):
+        for ident in ("UAL2400", "AAL2401"):
+            self.assertEqual(self.which(flight_day(ident, wait=600)), (f"DCA-ORD {ident} 20261030", []))
+        self.assertEqual(self.which(flight_day("AAL2401", air=False, wait=600)), (None, ["UAL2400", "AAL2401"]))
 
     def test_the_right_flight_by_its_times(self):
         self.assertEqual(self.which(flight_day("UAL512")), ("DCA-ORD UAL512 20261030", []))

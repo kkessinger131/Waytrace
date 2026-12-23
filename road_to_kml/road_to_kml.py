@@ -2900,10 +2900,10 @@ def run_tracks(args, parser):
         line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
         hops = road_flights.find_hops(points, eve or [])
         flights = _find_flights(hops) if args.flights else []
-        points = road_flights.without_air(points, hops)
         if args.line_only:
             print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")
             return line_output
+        points = road_flights.without_air(points, hops)
         trips = road_tracks.trips_from_points(points, activities, visits, travel)
         if trips and photos:
             trips = road_tracks.add_photos(trips, photos)

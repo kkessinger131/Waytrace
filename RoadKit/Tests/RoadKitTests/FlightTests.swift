@@ -97,6 +97,29 @@ final class FlightTests: EngineTestCase {
         XCTAssertFalse(engine.log.text.contains("secret-key"))
     }
 
+    func testTaxiingIsLeftOutAndADriveNever() {
+        func pt(_ s: Double, _ north: Double, _ mode: String) -> TrackPoint { TrackPoint(at(s / 60), 40 + north / 111_320, -80, 8, mode) }
+        let plane = (0..<10).map { pt(10 * Double($0), 60 * Double($0), "IN_VEHICLE") }
+        let walk = (0..<10).map { pt(300 + 20 * Double($0), 540 + 25 * Double($0), "WALKING") }
+        let car = (0..<80).map { pt(700 + 10 * Double($0), 800 + 150 * Double($0), "IN_VEHICLE") }
+        XCTAssertEqual(Flights.taxi(plane + walk + car).t, plane[9].t)
+        XCTAssertEqual(Flights.taxi(plane + car).t, plane[0].t, "straight into a car: can't tell, so nothing goes")
+        XCTAssertEqual(Flights.taxi(plane).t, plane[9].t, "the recording was stopped at the gate")
+    }
+
+    func testAFlightAMinuteBehind() throws {
+        for (offset, saved) in [(1.0, ["DCA-ORD UAL2 20261030.kml"]), (0.02, [])] {
+            engine.services.flightAware = { [unowned self] url, _ in
+                if url.contains("/flights/to/") {
+                    return self.answer(["flights": [["segments": [self.flight("AAL1", offset, 111 + offset)]], ["segments": [self.flight("UAL2", 0, 110)]]]])
+                }
+                return self.answer(url.contains("AAL1-1") ? self.track(offset, 110 + offset) : self.track(0, 110))
+            }
+            XCTAssertEqual(try engine.findFlights(Flights.findHops(day())), saved, "\(offset) min behind")
+        }
+        XCTAssertEqual(engine.flightChoices.map(\.ident), ["UAL2", "AAL1"], "too close to call")
+    }
+
     func testSeveralFitAndAChoiceIsOffered() throws {
         engine.services.flightAware = { [unowned self] _, _ in
             self.answer(["flights": [["segments": [self.flight("UAL2", 0, 110)]], ["segments": [self.flight("AAL9", 5, 112)]]]])

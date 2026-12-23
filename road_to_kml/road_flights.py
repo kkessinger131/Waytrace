@@ -30,7 +30,7 @@ from collections import namedtuple
 from datetime import date, datetime, timedelta, timezone
 
 import road_airports
-from road_tracks import haversine
+from road_tracks import haversine, mode_category
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 API = "https://aeroapi.flightaware.com/aeroapi"
@@ -48,6 +48,9 @@ AIRPORT_FAR_M = 40_000.0             # ...or, with points in the air, one of the
 TIME_SLOP = timedelta(minutes=5)     # take-off can't be before the last point on the ground, give or take
 LOOSE_S = 3 * 3600                   # with no points in the air, more spare time than this is a guess
 FIT_M = 15_000.0                     # points in the air have to be this close to the flight's track
+CLEAR_M = 500.0                      # ...and another flight's more than twice as far off, plus this
+WALK_SPEED = 2.5                     # m/s: faster than this at the airport is the plane taxiing
+WALK_M = 150.0                       # walking this far says you're off the plane (or not on it yet)
 
 AIRLINES = {                         # IATA -> ICAO, where people usually know the IATA code
     "UA": "UAL", "AA": "AAL", "DL": "DAL", "WN": "SWA", "NK": "NKS", "AS": "ASA", "B6": "JBU", "F9": "FFT",
@@ -377,16 +380,48 @@ def _still_going(lull, after):
     return sum(m for m, _, _ in lull) + after[0] >= AIR_SPEED * (sum(s for _, s, _ in lull) + after[1]) * 0.5
 
 
-def without_air(points, hops):
-    """The points, less those in the air (which could otherwise match roads below)."""
+def _taxi(run):
+    """The last of these points that was still on the plane. They lead away from the runway:
+    run[0] is the last point before the take-off (then back in time) or the first after the
+    landing. The plane is anything fast, or that the phone took for driving or cycling, up to
+    the first WALK_M on foot. Going far from the airport first means we can't tell: run[0]."""
+    last = since = 0
+    vehicle = lambda p: mode_category(p.mode) in ("drive", "bike")        # noqa: E731
+    for i in range(1, len(run)):
+        a, b = run[i - 1], run[i]
+        if haversine(run[0].lat, run[0].lon, b.lat, b.lon) > AIRPORT_M:
+            return run[0]
+        m, s = haversine(a.lat, a.lon, b.lat, b.lon), abs((b.t - a.t).total_seconds())
+        if m > WALK_SPEED * s or vehicle(b):
+            last = since = i
+        elif vehicle(a):
+            since = i
+        elif haversine(run[since].lat, run[since].lon, b.lat, b.lon) >= WALK_M:
+            break
+    return run[last]
+
+
+def without_air(points, hops, log=print):
+    """The points, less those on the plane, in the air and taxiing (they could otherwise match
+    the roads below, or the airport's own)."""
     if not any(h.air for h in hops):
         return points
-    spans = [(h.start.t, h.end.t) for h in hops]
-    return [p for p in points if p.t is None or not any(a < p.t < b for a, b in spans)]
+    timed = sorted((p for p in points if p.t is not None), key=lambda p: p.t)
+    spans = []
+    for h in hops:
+        a, b = h.start, h.end
+        if h.air:
+            a = _taxi([a] + [p for p in reversed(timed) if p.t < a.t])
+            b = _taxi([b] + [p for p in timed if p.t > b.t])
+        spans.append((a.t, b.t))
+    kept = [p for p in points if p.t is None or not any(a < p.t < b for a, b in spans)]
+    log(f"  Left out of the roads: {len(points) - len(kept)} point(s) from the flight, in the air and taxiing.")
+    return kept
 
 
-def fits(hop, track):
-    """Do the points recorded in the air follow this track? None if there's nothing to go on."""
+def distance_off(hop, track):
+    """How far the points recorded in the air are from this track, in metres (the median).
+    None if there's nothing to go on."""
     line = [(t, p["latitude"], p["longitude"]) for p in track for t in [_t(p.get("timestamp"))] if t]
     off = []
     for p in hop.air[::max(1, len(hop.air) // 50)]:
@@ -395,9 +430,7 @@ def fits(hop, track):
                 k = (p.t - ta) / (tb - ta) if tb > ta else 0.0
                 off.append(haversine(p.lat, p.lon, la + (lb - la) * k, lo + (lob - lo) * k))
                 break
-    if not off:
-        return None
-    return sorted(off)[len(off) // 2] <= FIT_M
+    return sorted(off)[len(off) // 2] if off else None
 
 
 def identify(hop, key, log=print, have=lambda name: False):
@@ -437,11 +470,18 @@ def identify(hop, key, log=print, have=lambda name: False):
     if len(found) == 1 and have(flight_name(found[0])):
         return found[0], None, []
     if hop.air:
+        close = []
         for f in found[:4]:
             track = get_track(f, key, log)
-            ok = fits(hop, track)
-            if ok or (ok is None and len(found) == 1):
-                return f, track, []
+            off = distance_off(hop, track)
+            if off is None and len(found) == 1:
+                off = 0.0
+            if off is not None and off <= FIT_M:
+                close.append((off, f, track))
+        close.sort(key=lambda c: c[0])
+        # Flights a minute or two apart fly nearly the same path: the right one is far closer.
+        if close and (len(close) == 1 or close[1][0] > 2 * close[0][0] + CLEAR_M):
+            return close[0][1], close[0][2], []
         return None, None, choices
     if len(found) == 1 and spare(found[0]) <= LOOSE_S:
         return found[0], get_track(found[0], key, log), []
