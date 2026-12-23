@@ -96,6 +96,41 @@ def flight_taxi(path):
     T.write_recording(path, T.flight_day("UAL2400", wait=1500, taxiing=True))
 
 
+def subway(path):
+    """A walk to the subway, a ride and a walk from it."""
+    T.write_recording(path, T.subway_day())
+
+
+def subway_back(path):
+    """The same the other way, which is on the other track."""
+    T.write_recording(path, T.subway_day(back=True))
+
+
+def car_beside(path):
+    """The same way by car, on the road beside the tracks, without a signal for a minute."""
+    T.write_recording(path, T.car_beside(gap=True))
+
+
+def fast_walk(path):
+    """A drive the phone called walking, between two walks."""
+    pts = [(12 * i, *T.ll(0, 0.09 * i), 8.0, "walking") for i in range(20)]
+    pts += [(pts[-1][0] + 10 * i, *T.ll(0, 1.71 + 0.55 * i), 8.0, "walking") for i in range(1, 6)]
+    pts += [(pts[-1][0] + 12 * i, *T.ll(0.09 * i, 4.46), 8.0, "walking") for i in range(1, 12)]
+    T.write_recording(path, pts)
+
+
+def subway_timeline(path):
+    """The ride in Google Timeline, and a second where there are no tracks."""
+    data = T.subway_timeline()
+    off = json.loads(json.dumps(T.subway_timeline("IN_TRAIN")).replace("T09:", "T12:"))
+    for seg in off["semanticSegments"]:
+        for p in seg.get("timelinePath", []):
+            lat, lon = (float(x.strip("°")) for x in p["point"].split(", "))
+            p["point"] = f"{lat + 0.05:.7f}°, {lon + 0.05:.7f}°"
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"semanticSegments": data["semanticSegments"] + off["semanticSegments"]}, fh)
+
+
 def flight_early(path):
     """At DCA just as long, but with points in the air, which settle it."""
     T.write_recording(path, T.flight_day("AAL731", wait=6000))
@@ -178,6 +213,12 @@ JOBS = [
     ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
     ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
     ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
+    ("train", ["--track", "subway.csv", "--no-outlines"], "subway.csv"),
+    ("train_back", ["--track", "subwayback.csv"], "subwayback.csv"),
+    ("train_left_out", ["--track", "subway.csv", "--no-outlines", "--travel-modes", "drive,walk"], "subway.csv"),
+    ("train_or_car", ["--track", "beside.csv", "--no-outlines"], "beside.csv"),
+    ("train_timeline", ["--track", "Subway.json", "--no-outlines"], "Subway.json"),
+    ("fast_walk", ["--track", "fastwalk.csv", "--no-outlines"], "fastwalk.csv"),
     ("flight_number", ["--flight", "aa 2177", "--date", "2026-10-30"], None),
     ("flight_legs", ["--flight", "WN528", "--date", "2026-10-29"], None),
     ("flight_leg", ["--flight", "WN528", "--date", "2026-10-29", "--to", "ORD"], None),
@@ -215,13 +256,21 @@ def recording_kmls(path):
 
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
-          "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early, "redeye.json": redeye}
+          "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early,
+          "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,
+          "fastwalk.csv": fast_walk, "redeye.json": redeye}
 
 
 def flight_log(text):
     """The log's lines about flights (both versions word them the same)."""
     keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
     return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} ", x))]
+
+
+def track_log(text):
+    """The log's lines about trips and trains (both versions word them the same)."""
+    keep = r"  (Train|Note: the train|\d+ trip\(s\)|\d{4}-\d\d-\d\d \d\d:\d\d  )|  Downloading OSM roads"
+    return [x for x in text.splitlines() if re.match(keep, x)]
 
 
 def main(out_dir):
@@ -246,6 +295,8 @@ def main(out_dir):
             line = next((m for m in re.findall(r"Saved: (\S+)", text) if m.endswith("_line.kml")
                          or "--line-only" in argv), None)
             entry = {"name": name, "argv": argv, "input": needs, "code": code, "output": result, "line": line}
+            if "--track" in argv:
+                entry["trackLog"] = track_log(text)
             if any(a.startswith("--flight") for a in argv):
                 saved = re.findall(r"Saved: (\w{3}-\w{3} .*\.kml)", text)
                 for n, f in enumerate(saved, 1):

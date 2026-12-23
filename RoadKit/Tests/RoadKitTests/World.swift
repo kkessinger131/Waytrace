@@ -59,8 +59,36 @@ enum World {
         ways.append(NetWay(id: 300, tags: ["highway": "primary", "name": "Rockville Pike", "ref": "MD 355"], nodes: [8001, 8002]))
         nodes[8001] = (39.04, -77.10)
         nodes[8002] = (39.06, -77.11)
+        // The road beside the subway, and a street at its last station
+        for i in 0..<12 { nodes[Int64(9100 + i)] = (LAT0 + (5.2 + Double(i)) * DLAT, LON0 + 5 * DLON + 24 * M_LON) }
+        nodes[9120] = (LAT0 + 16 * DLAT, LON0 + 5 * DLON - 10 * M_LON)
+        nodes[9121] = (LAT0 + 16 * DLAT, LON0 + 2 * DLON)
+        ways.append(NetWay(id: 94, tags: ["highway": "tertiary", "name": "Shore Road"], nodes: (0..<12).map { Int64(9100 + $0) }))
+        ways.append(NetWay(id: 95, tags: ["highway": "residential", "name": "Terminal Street"], nodes: [9120, 9121]))
+        for (i, r) in SUBWAY_ROWS.enumerated() {
+            for (track, east) in [(1, 0.0), (2, 4.0)] {
+                nodes[Int64(9000 + 10 * i + track)] = (LAT0 + r * DLAT, LON0 + 5 * DLON + east * M_LON)
+            }
+        }
         return (nodes, ways, [(700, ring)])
     }()
+
+    /// A subway north from the grid's corner, two tracks 4 m apart: in a tunnel for 1.3 km, then
+    /// in the open, with a road 20 m east of it all the way and a street at the last station.
+    static let SUBWAY_ROWS = [5.2, 10, 12, 16, 16.4]
+    static let RAILS: [NetWay] = (0..<4).flatMap { i -> [NetWay] in
+        var tags: Tags = ["railway": "subway", "name": "Test Metro - Red Line", "railway:preferred_direction": "forward"]
+        if i < 2 { tags["tunnel"] = "yes" }
+        // the western track is drawn, and used, southbound; the eastern one northbound
+        let n = Int64(9000 + 10 * i)
+        return [NetWay(id: Int64(910 + i), tags: tags, nodes: [n + 11, n + 1]), NetWay(id: Int64(920 + i), tags: tags, nodes: [n + 2, n + 12])]
+    }
+    static let STOPS: [(node: Int64, tags: Tags)] = [(0, "Quebec Street"), (1, "Middle"), (3, "North End")].flatMap { i, name in
+        [1, 2].map { (Int64(9000 + 10 * i + $0), ["railway": "stop", "name": name]) }
+    }
+
+    /// A place r rows up the subway line, some metres east of its western track.
+    static func metro(_ r: Double, _ east: Double = 0) -> LatLon { (LAT0 + r * DLAT, LON0 + 5 * DLON + east * M_LON) }
 
     static var NODES: [Int64: LatLon] { built.nodes }
     static var WAYS: [NetWay] { built.ways }
@@ -107,7 +135,7 @@ final class FakeWorld {
     static let oom = OverpassReply(elements: [], remark: "runtime error: Query run out of memory using about 2048 MB of RAM.")
     static let bboxRe = try! NSRegularExpression(pattern: "\\]\\((-?[\\d.]+),(-?[\\d.]+),(-?[\\d.]+),(-?[\\d.]+)\\);")
     static let clauseRe = try! NSRegularExpression(pattern: "\\[\"(\\w+)\"~\"(.*?)\",i\\]\\(area:(\\d+)\\)")
-    static let typesRe = try! NSRegularExpression(pattern: "\\[\"highway\"~\"\\^\\((.*?)\\)\\$\"\\]")
+    static let typesRe = try! NSRegularExpression(pattern: "(way|node)\\[\"(\\w+)\"~\"\\^\\((.*?)\\)\\$\"\\]")
     static let idsRe = try! NSRegularExpression(pattern: "way\\(id:([\\d,]+)\\)")
 
     static func all(_ re: NSRegularExpression, _ s: String) -> [[String]] {
@@ -161,7 +189,9 @@ final class FakeWorld {
         let boxes = FakeWorld.all(FakeWorld.bboxRe, query).map { $0.map { Double($0)! } }
         if !boxes.isEmpty && !query.contains("(area:") {
             if allTrackRequestsFail || (bigTrackRequestsFail && boxes.count > 1) { return FakeWorld.oom }
-            let types = Set(FakeWorld.all(FakeWorld.typesRe, query)[0][0].split(separator: "|").map(String.init))
+            var kinds: [String: Set<String>] = [:]
+            for m in FakeWorld.all(FakeWorld.typesRe, query) { kinds[m[0] + " " + m[1]] = Set(m[2].split(separator: "|").map(String.init)) }
+            let types = kinds["way highway"] ?? []
             func inside(_ n: Int64) -> Bool {
                 guard let p = World.NODES[n] else { return false }
                 return boxes.contains { $0[0] <= p.lat && p.lat <= $0[2] && $0[1] <= p.lon && p.lon <= $0[3] }
@@ -172,6 +202,13 @@ final class FakeWorld {
                     elements.append(OSMElement(type: "way", id: w.id, tags: w.tags, nodes: w.nodes))
                     used.formUnion(w.nodes)
                 }
+            }
+            for w in World.RAILS where (kinds["way railway"] ?? []).contains(w.tags["railway"]!) && w.nodes.contains(where: inside) {
+                elements.append(OSMElement(type: "way", id: w.id, tags: w.tags, nodes: w.nodes))
+                used.formUnion(w.nodes)
+            }
+            for s in World.STOPS where (kinds["node railway"] ?? []).contains(s.tags["railway"]!) && inside(s.node) {
+                elements.append(OSMElement(type: "node", id: s.node, tags: s.tags, lat: World.NODES[s.node]!.lat, lon: World.NODES[s.node]!.lon))
             }
             elements += used.sorted().map { OSMElement(type: "node", id: $0, lat: World.NODES[$0]!.lat, lon: World.NODES[$0]!.lon) }
             return OverpassReply(elements: elements)

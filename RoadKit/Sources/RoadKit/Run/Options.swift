@@ -16,7 +16,7 @@ public struct Options: Equatable {
     public var clipTo = ""
     public var track: [String]?
     public var date: String?
-    public var travelModes = "drive,walk,bike,other"
+    public var travelModes = "drive,walk,bike,other,train"
     public var photos: [String]?
     public var recordings: [String]?
     public var line = false
@@ -71,7 +71,7 @@ public enum OptionParser {
         Spec(flag: "--line-only", kind: .storeTrue, metavar: "", help: "With --track: only save the line KML (no map downloads, no road surface)"),
         Spec(flag: "--flights", kind: .storeTrue, metavar: "", help: "With --track: also find the flights in the GPS history (a hop between two airports), look up which ones they were on FlightAware, and save each one's path as its own KML. Needs a FlightAware AeroAPI key; goes back 10 days."),
         Spec(flag: "--flight", kind: .value, metavar: "NUMBER", help: "Save one flight's path from FlightAware, e.g. --flight \"UA 2311\" --date 2026-12-22. If it flew several legs that day, say which with --from and --to (airport codes). Needs a FlightAware AeroAPI key; goes back 10 days."),
-        Spec(flag: "--travel-modes", kind: .value, metavar: "TRAVEL_MODES", help: "With --track: which trips to map (drive, walk, bike, other = mode unknown). Flights, trains and ferries are always skipped. Default: all four."),
+        Spec(flag: "--travel-modes", kind: .value, metavar: "TRAVEL_MODES", help: "With --track: which trips to map (drive, walk, bike, other = mode unknown, train). Flights and ferries are always skipped. Default: all five."),
         Spec(flag: "--output", kind: .value, metavar: "OUTPUT", help: "Output .kml filename (default: auto-generated, ending in _osm, _tiger or _osm_tiger). An existing file is never replaced: _2, _3, ... is added instead"),
         Spec(flag: "--notes", kind: .value, metavar: "NOTES", help: "Text added to the KML description"),
         Spec(flag: "--lanes", kind: .int, metavar: "LANES", help: "Override/add extra lanes to default width estimate"),

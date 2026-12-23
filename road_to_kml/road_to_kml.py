@@ -56,6 +56,7 @@ from shapely.strtree import STRtree
 import mirror_stats
 import road_aliases
 import road_flights
+import road_trains
 import road_tracks
 
 # ---------------------------------------------------------------------------
@@ -92,6 +93,7 @@ DEFAULT_WIDTHS = {
 
 LANE_WIDTH = 3.7   # meters per lane (US standard)
 DEFAULT_WIDTH_FALLBACK = 7.0  # if highway tag not in table
+TRACK_WIDTH = 7.5             # one railway track (--track's train rides)
 
 def get_state_area_id(state: str) -> int:
     """
@@ -205,6 +207,9 @@ def get_road_width(tags: dict) -> float:
     Priority: explicit width= > tiger_width= > lanes= > highway= default table.
     Returns total width (buffer = width / 2 each side).
     """
+    if "railway" in tags and "highway" not in tags:
+        return TRACK_WIDTH
+
     # Explicit OSM width tag (e.g. width=12 or width=12m)
     if "width" in tags:
         w = tags["width"].replace("m", "").strip()
@@ -2316,9 +2321,9 @@ def build_parser():
                         help='Save one flight\'s path from FlightAware, e.g. --flight "UA 2311" --date '
                              "2026-12-22. If it flew several legs that day, say which with --from and --to "
                              "(airport codes). Needs a FlightAware AeroAPI key; goes back 10 days.")
-    parser.add_argument("--travel-modes", default="drive,walk,bike,other",
-                        help="With --track: which trips to map (drive, walk, bike, other = mode unknown). "
-                             "Flights, trains and ferries are always skipped. Default: all four.")
+    parser.add_argument("--travel-modes", default="drive,walk,bike,other,train",
+                        help="With --track: which trips to map (drive, walk, bike, other = mode unknown, train). "
+                             "Flights and ferries are always skipped. Default: all five.")
     parser.add_argument("--output", default="",     help='Output .kml filename (default: auto-generated, ending in '
                                                           '_osm, _tiger or _osm_tiger). An existing file is never '
                                                           'replaced: _2, _3, ... is added instead')
@@ -2601,9 +2606,16 @@ def run_road(args, parser):
 def build_network_query(boxes, highway_types) -> str:
     """Overpass query for all roads of the given types in each
     (south, west, north, east) box."""
-    types = "|".join(sorted(set(highway_types)))
-    lines = [f'  way["highway"~"^({types})$"]({s:.6f},{w:.6f},{n:.6f},{e:.6f});'
-             for s, w, n, e in boxes]
+    roads = "|".join(sorted({t for t in highway_types if not t.startswith("railway:")}))
+    rails = "|".join(sorted({t[8:] for t in highway_types if t.startswith("railway:")}))
+    lines = []
+    for s, w, n, e in boxes:
+        box = f"({s:.6f},{w:.6f},{n:.6f},{e:.6f});"
+        if roads:
+            lines.append(f'  way["highway"~"^({roads})$"]{box}')
+        if rails:
+            lines.append(f'  way["railway"~"^({rails})$"]{box}')
+            lines.append(f'  node["railway"~"^({"|".join(road_trains.STATIONS)})$"]{box}')
     return ("[out:json][timeout:180];\n(\n" + "\n".join(lines) +
             "\n);\nout body;\n>;\nout skel qt;\n")
 
@@ -2647,15 +2659,26 @@ class TrackRoads:
     The OSM roads for a whole --track run, downloaded once. Every grid cell
     any trip passes through is fetched in a single pass (shared cells only
     once, with the road types of every trip that uses them), then each trip
-    group takes the ways near its own cells from memory. Nothing is written
-    to disk.
+    group takes the ways near its own cells from memory. Railway tracks and
+    stations come along for the stretches that may have been on a train
+    (`rides`). Nothing is written to disk.
     """
 
-    def __init__(self, trips, wait_mode=False):
+    def __init__(self, trips, wait_mode=False, rides=()):
         cell_types = defaultdict(set)
+        rails = road_tracks.NETWORK_TYPES["train"]
         for t in trips:
             for c in road_tracks.trip_cells(t):
                 cell_types[c].update(road_tracks.NETWORK_TYPES[t.category])
+                if rides:
+                    cell_types[c].update(rails)
+        for r in rides:
+            for p in (r.points[0], r.points[-1]):
+                same = set(cell_types.get(road_tracks.point_cell(p.lat, p.lon), ())) | set(rails)
+                for c in road_trains.end_cells(p):
+                    cell_types[c].update(same)
+            for c in road_trains.gap_cells(r):
+                cell_types[c].update(rails)
         by_types = defaultdict(set)
         for c, ty in cell_types.items():
             by_types[frozenset(ty)].add(c)
@@ -2688,7 +2711,7 @@ class TrackRoads:
         for wid, way in self.ways.items():
             pts = [self.nodes[n] for n in way["nodes"] if n in self.nodes]
             self.way_cells[wid] = road_tracks.line_cells(pts) if pts else set()
-        print(f"  {len(self.ways)} OSM road way(s) downloaded"
+        print(f"  {_count_roads(self.ways.values())} OSM road way(s) downloaded"
               + (f"; {len(self.missing)} map cell(s) couldn't be downloaded." if self.missing else "."))
 
     def _mark_missing(self, boxes):
@@ -2705,6 +2728,37 @@ class TrackRoads:
         ids = {n for w in ways for n in w["nodes"]}
         nodes = {n: self.nodes[n] for n in ids if n in self.nodes}
         return ways, nodes, not (cells & self.missing)
+
+
+def _count_roads(ways):
+    return sum(1 for w in ways if "highway" in w["tags"])
+
+
+def _find_trains(rides, osm_roads):
+    """The train rides among the stretches that weren't on foot (road_trains.TrainRide)."""
+    trains = []
+    for ride in rides:
+        cells = (road_trains.end_cells(ride.points[0]) | road_trains.end_cells(ride.points[-1])
+                 | road_trains.gap_cells(ride) | road_tracks.trip_cells(road_tracks.Trip("train", ride.points)))
+        ways, nodes, _ = osm_roads.for_cells(cells)
+        epsg = road_tracks.utm_epsg([p.lon for p in ride.points])
+        rails = road_trains.Rails(ways, nodes, epsg)
+
+        def roads(part):
+            net = road_tracks.RoadNetwork(ways, nodes, "other", epsg)
+            return road_tracks.match_trip(net, road_tracks.Trip("other", part.points))
+        found = road_trains.find_trains(ride, rails, roads)
+        trains += found
+        if ride.known and not found:
+            a = road_tracks.local_time(ride.points[0].t)
+            print(f"  Note: the train ride from {a:%Y-%m-%d %H:%M} doesn't fit any track on the map; it's left out.")
+    trains.sort(key=lambda t: t.points[0].t)
+    for t in trains:
+        a, b = road_tracks.local_time(t.points[0].t), road_tracks.local_time(t.points[-1].t)
+        where = f", {t.start} to {t.end}" if t.start and t.end else ""
+        line = f" ({t.name})" if t.name else ""
+        print(f"  Train: {a:%Y-%m-%d %H:%M} to {b:%H:%M}{where}{line}, {_km(t.result.lines):.1f} km of track.")
+    return trains
 
 
 def _track_output_name(args, source_tags, tag=None) -> str:
@@ -2904,12 +2958,33 @@ def run_tracks(args, parser):
             print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")
             return line_output
         points = road_flights.without_air(points, hops)
-        trips = road_tracks.trips_from_points(points, activities, visits, travel)
-        if trips and photos:
-            trips = road_tracks.add_photos(trips, photos)
+        # Where the phone's "walking" can't be right it's taken back; what wasn't on foot may
+        # have been a train, which the map decides below.
+        points = road_trains.not_on_foot(road_tracks.travel_points(points, activities, visits))
+        ground = [m for m in travel if m != "train"]
+        trips = road_tracks.split_trips(points, ground)
+        rides = []
+        if use_osm:
+            rides = road_trains.find_rides(points)
+            if "train" in travel:
+                rides += [road_trains.Ride(t.points, False, False, False, True) for t in road_tracks.split_trips(points, ["train"])]
+        around = road_tracks.add_photos(trips, photos, lambda s: None) if trips and photos else trips
     except (ValueError, OSError) as e:
         print(f"ERROR: {e}")
         sys.exit(1)
+    osm_roads = TrackRoads(around, args.wait, rides) if use_osm and (trips or rides) else None
+    on_track = {}
+    if osm_roads is not None:
+        trains = _find_trains(rides, osm_roads)
+        if trains:
+            trips = road_tracks.split_trips(road_trains.label_trains(points, trains), ground)
+        if "train" in travel:
+            on_track = {id(t.trip): t for t in trains}
+        elif trains:
+            print("  Trains aren't among the trips to include, so that's left out.")
+    if trips and photos:
+        trips = road_tracks.add_photos(trips, photos)
+    trips = sorted(trips + [t.trip for t in on_track.values()], key=road_tracks.trip_start)
     if not trips and flights:
         print(f"\nDone. No trips on the ground to map; {len(flights)} flight(s) saved.\n")
         return flights[-1]
@@ -2926,7 +3001,6 @@ def run_tracks(args, parser):
     layers, used = [], set()
     total_gaps = 0
     unmatched_trips = 0
-    osm_roads = TrackRoads(trips, args.wait) if use_osm else None
     groups = road_tracks.group_trips(trips)
     for gi, group in enumerate(groups, 1):
         cells = set().union(*[road_tracks.trip_cells(t) for t in group])
@@ -2937,11 +3011,14 @@ def run_tracks(args, parser):
         print(f"\n  --- Trip group {gi} of {len(groups)} ({len(group)} trip(s){when}) ---")
 
         # --- OSM (from the one download made for the whole run)
-        osm_res, osm_nets = {}, {}
+        osm_res = {id(t): (None, on_track[id(t)].result) for t in group if id(t) in on_track}
+        osm_nets = {}
+        on_roads = [t for t in group if id(t) not in on_track]
         if osm_roads is not None:
             ways, nodes, complete = osm_roads.for_cells(cells)
-            print(f"  {len(ways)} OSM road way(s) around the track.")
-            if not ways:
+            n_roads = _count_roads(ways)
+            print(f"  {n_roads} OSM road way(s) around the track.")
+            if not n_roads and on_roads:
                 if complete:
                     b = boxes[0]
                     print("  WARNING: Overpass answered but found no roads for these trips "
@@ -2951,7 +3028,7 @@ def run_tracks(args, parser):
             else:
                 if not complete:
                     print("  WARNING: part of the OSM road data is missing.")
-                for t in group:
+                for t in on_roads:
                     net = osm_nets.get(t.category)
                     if net is None:
                         net = osm_nets[t.category] = road_tracks.RoadNetwork(ways, nodes, t.category, epsg)
@@ -2959,7 +3036,7 @@ def run_tracks(args, parser):
 
         # --- TIGER/Line, for every trip or only where OSM came up short
         need_tiger = []
-        for t in group:
+        for t in on_roads:
             r = osm_res.get(id(t))
             off_road = r is not None and r[1].skipped >= max(3, 0.1 * len(t.points))
             if tiger_all or (tiger_fill and (r is None or not r[1].lines or r[1].breaks
@@ -2995,7 +3072,11 @@ def run_tracks(args, parser):
                 print(f"  {stamp}  OSM went the long way round here (a road missing from OSM?); "
                       "using TIGER/Line for this trip.")
                 o, o_lines = None, []
-            if o and o_lines:
+            if o and id(t) in on_track:
+                layers.append(Layer(o_lines, epsg, "osm"))
+                used.add("osm")
+                parts.append(f"{_km(o_lines):.1f} km of track")
+            elif o and o_lines:
                 layers.append(Layer(o_lines, epsg, "osm", way_ids=o[1].way_ids,
                                     junctions=_junction_polys(o[0], o[1], args.junctions)))
                 used.add("osm")

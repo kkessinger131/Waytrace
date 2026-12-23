@@ -20,6 +20,14 @@ final class CrossCheckTests: EngineTestCase {
         /// word for word.
         let flights: [String]?
         let flightLog: [String]?
+        /// The log's lines about trips and trains (--track), compared word for word.
+        let trackLog: [String]?
+    }
+
+    /// crosscheck.py's track_log
+    static func trackLog(_ text: String) -> [String] {
+        let keep = "^  (Train|Note: the train|\\d+ trip\\(s\\)|\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d  )|^  Downloading OSM roads"
+        return text.components(separatedBy: "\n").filter { $0.range(of: keep, options: .regularExpression) != nil }
     }
 
     /// crosscheck.py's flight_log
@@ -64,6 +72,9 @@ final class CrossCheckTests: EngineTestCase {
             let (code, log, out) = runMain(job.argv)
             XCTAssertEqual(code, job.code, "\(job.name): exit code\n\(log)")
             XCTAssertEqual(out, job.output, "\(job.name): output file name")
+            if let trackLog = job.trackLog {
+                XCTAssertEqual(Self.trackLog(log), trackLog, "\(job.name): the log about trips")
+            }
             if let flights = job.flights {
                 XCTAssertEqual(engine.flightOutputs, flights, "\(job.name): flights saved")
                 XCTAssertEqual(Self.flightLog(log), job.flightLog ?? [], "\(job.name): the log about flights")

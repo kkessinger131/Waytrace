@@ -213,6 +213,7 @@ struct TrackForm: Codable, Equatable {
     var recordingsChoice: Bool?
     var lineChoice: Bool?
     var flightsChoice: Bool?
+    var trainChoice: Bool?
 
     /// Where the app keeps its recordings, from Road KML (the engine's folder).
     static let recordingsFolder = "../Tracks"
@@ -241,6 +242,12 @@ struct TrackForm: Codable, Equatable {
         set { flightsChoice = newValue }
     }
 
+    /// Map train rides, on their tracks.
+    var train: Bool {
+        get { trainChoice ?? true }
+        set { trainChoice = newValue }
+    }
+
     static func ymd(_ d: Date) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
@@ -256,7 +263,14 @@ struct TrackForm: Codable, Equatable {
     }
 
     var modes: [String] {
-        [("drive", drive), ("walk", walk), ("bike", bike), ("other", other)].filter(\.1).map(\.0)
+        [("drive", drive), ("walk", walk), ("bike", bike), ("other", other), ("train", train)].filter(\.1).map(\.0)
+    }
+
+    /// Every kind of trip, if none is picked: for the maps made from a recording, which don't
+    /// show this form.
+    mutating func pickSomeTrips() {
+        guard modes.isEmpty else { return }
+        drive = true; walk = true; bike = true; other = true; train = true
     }
 
     func build() -> ([String], [Problem]) {
@@ -268,7 +282,7 @@ struct TrackForm: Codable, Equatable {
         a += ["--track"] + (files.isEmpty ? ["<file>"] : files)
         a += ["--date", dateSpec]
         if source != .auto { a += ["--source", source.rawValue] }
-        if !modes.isEmpty && modes.count < 4 { a += ["--travel-modes", modes.joined(separator: ",")] }
+        if !modes.isEmpty && modes.count < 5 { a += ["--travel-modes", modes.joined(separator: ",")] }
         if photos { a += ["--photos", PhotoList.argPath(dateSpec)] }
         if recordings { a += ["--recordings", TrackForm.recordingsFolder] }
         if flights { a.append("--flights") }
@@ -282,7 +296,7 @@ struct TrackForm: Codable, Equatable {
     var row: [String: String] {
         var r: [String: String] = ["track": files.joined(separator: ";"), "date": dateSpec]
         if source != .auto { r["source"] = source.rawValue }
-        if modes.count < 4 { r["travel_modes"] = modes.joined(separator: ",") }
+        if modes.count < 5 { r["travel_modes"] = modes.joined(separator: ",") }
         if photos { r["photos"] = PhotoList.argPath(dateSpec) }
         if recordings { r["recordings"] = TrackForm.recordingsFolder }
         if flights { r["flights"] = "yes" }
@@ -312,8 +326,9 @@ struct TrackForm: Codable, Equatable {
             if parts.count > 1, let b = date(parts[1]) { rangeTo = b }
         } else if d.count == 7, let m = date(d) { dateKind = .month; month = m }
         else if let x = date(d) { dateKind = .day; day = x }
-        let modes = (r["travel_modes"] ?? "drive,walk,bike,other").lowercased().split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
+        let modes = (r["travel_modes"] ?? "drive,walk,bike,other,train").lowercased().split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
         drive = modes.contains("drive"); walk = modes.contains("walk"); bike = modes.contains("bike"); other = modes.contains("other")
+        train = modes.contains("train")
         junctions = !BatchRows.isFalse(r["junctions"])
         outlines = BatchRows.outlineMode(r["outlines"])
         photos = !(r["photos"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty

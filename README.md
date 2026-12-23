@@ -173,7 +173,8 @@ How `road_tracks.py` treats this file:
 - **Accuracy cutoff.** Points less accurate than ±40 m are dropped by the
   script (its `raw_max_acc`).
 - **Travel modes.** automotive → `IN_VEHICLE` (drive), walking/running →
-  `WALKING`/`RUNNING` (walk), cycling → `ON_BICYCLE` (bike).
+  `WALKING`/`RUNNING` (walk), cycling → `ON_BICYCLE` (bike). Train rides are
+  found with the map (see Roads below).
 - **Stationary points.** These become `STILL`, which the script drops. A short
   stop *between* two points of the same mode (a crosswalk, a red light) takes
   that mode instead, so the trip isn't split there.
@@ -203,9 +204,9 @@ isn't stored):
 - **Direction is direction of travel** (GPS course), the same as EXIF
   `GPSDestBearing`. A pocketed phone can't give a meaningful equivalent of EXIF
   `GPSImgDirection` (where the camera pointed), so that isn't recorded.
-- **Core Motion's "automotive" includes buses and trains.** A train ride is
-  labelled as driving and road_to_kml will try to match it to roads; use
-  `--date` or trim the file for those days.
+- **Core Motion's "automotive" includes buses and trains.** Exported files say
+  driving for both. Road to KML finds the train rides with the map and draws
+  them on their tracks (see Roads below).
 - **Motion labels are filled in when you press STOP** (and at midnight for
   day-split files) from the iPhone's own motion history. That history only
   goes back 7 days. If a recording missed its labels, open it and tap **Fill
@@ -420,6 +421,18 @@ matching and batches. It needs a network connection for the map data.
   matching.
 - **Flight** does the same for one flight by its number and the day it left
   (`--flight`).
+- **Trains** (GPS history › Trips to include, on by default): each stretch that
+  wasn't on foot is tried on OpenStreetMap's subway, light rail, railway and
+  tram tracks. It was a train if one connected run of track fits its points,
+  it starts and ends at stations on that track, and the track fits clearly
+  better than any road (points beside the track, none where it's in a tunnel,
+  a pause at each station). The ride is drawn on the track you were on, 7.5 m
+  wide, tunnels included. Turned off, rides are left out of the map, not drawn
+  as drives or walks. Tracks a few meters apart can't be told apart by GPS, so
+  on a line with three or four of them it may pick the wrong one. The project
+  README's Trains section has the details.
+- **"Walking" too fast to be walking** (the phone sometimes keeps saying it
+  after you've got in a car or on a train) isn't mapped as a walk.
 - **The FlightAware key:** flights come from FlightAware's AeroAPI, which needs
   your own key and goes back 10 days. Get one at
   [flightaware.com/commercial/aeroapi](https://www.flightaware.com/commercial/aeroapi/)
@@ -453,11 +466,11 @@ Every GitHub build runs:
 - **road_to_kml.py's own tests** (`road_to_kml/test_road_to_kml.py`, offline).
 - **RoadKit's tests** (`cd RoadKit && swift test`): the port of
   test_road_to_kml.py with the same synthetic DC street grid and fakes.
-- **The cross-check**: `road_to_kml/crosscheck.py` runs 33 jobs through the
+- **The cross-check**: `road_to_kml/crosscheck.py` runs 39 jobs through the
   Python script (named roads, outlines, ramps, clips, TIGER/Line, Timeline and
-  Waytrace-recording tracks, flights with stand-in FlightAware answers), and `CrossCheckTests` runs the same jobs through
+  Waytrace-recording tracks, train rides, flights with stand-in FlightAware answers), and `CrossCheckTests` runs the same jobs through
   the Swift port and checks both draw the same road surface, file name and
-  exit code, and write the same flight files.
+  exit code, log the same trips and trains, and write the same flight files.
 - **Alias parity**: about 27,000 road names expanded by road_aliases.py
   (recomputed with the current script by `make_alias_fixture.py`) must come
   out the same in Swift.
@@ -496,8 +509,8 @@ stay in step.
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
 | `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings |
 | `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
-| `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
-| `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid and offline fakes; the cross-check and alias parity tests |
+| `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_trains.py (`Tracks/Trains.swift`), road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
+| `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid, made-up subway line and offline fakes; the cross-check and alias parity tests |
 | `WaytraceTests/` | The app's tests (run on a simulator) |
 | `road_to_kml/` | Copies of the Python scripts, for the cross-check, and `make_airports.py`, which makes the airport list for both versions (`road_airports.py`, `Data/Airports.swift`) from OurAirports' public-domain data |
 | `Waytrace/Assets.xcassets`, `Design/` | The app icon (default, dark and tinted), and `make_icon.py`, which draws it and `AppIcon.svg` |

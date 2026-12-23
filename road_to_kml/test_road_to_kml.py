@@ -42,6 +42,7 @@ import mirror_stats as ms          # noqa: E402
 import road_aliases as ra          # noqa: E402
 import road_flights as rf          # noqa: E402
 import road_tracks as rt           # noqa: E402
+import road_trains as tr           # noqa: E402
 import road_to_kml as rk           # noqa: E402
 from shapely.geometry import LineString, Point, Polygon   # noqa: E402
 from shapely.ops import unary_union                        # noqa: E402
@@ -122,6 +123,29 @@ NODES[8001] = (39.04, -77.10)
 NODES[8002] = (39.06, -77.11)
 WAYS.append(MD_WAY)
 
+# A subway north from the grid's corner, two tracks 4 m apart: in a tunnel for 1.3 km, then in
+# the open, with a road 20 m east of it all the way and a street at the last station.
+SUBWAY_STATIONS = {5.2: "Quebec Street", 10.0: "Middle", 16.0: "North End"}
+STOPS = []                                                # (node, tags)
+for i, r in enumerate((5.2, 10.0, 12.0, 16.0, 16.4)):
+    for track, east in ((1, 0), (2, 4)):
+        NODES[9000 + 10 * i + track] = (LAT0 + r * DLAT, LON0 + 5 * DLON + east * M_LON)
+        if r in SUBWAY_STATIONS:
+            STOPS.append((9000 + 10 * i + track, {"railway": "stop", "name": SUBWAY_STATIONS[r]}))
+RAILS = []                                                # kept apart from WAYS: not roads
+for i in range(4):
+    tags = {"railway": "subway", "name": "Test Metro - Red Line", "railway:preferred_direction": "forward"}
+    if i < 2:
+        tags["tunnel"] = "yes"
+    # the western track is drawn, and used, southbound; the eastern one northbound
+    RAILS.append({"id": 910 + i, "tags": dict(tags), "nodes": [9011 + 10 * i, 9001 + 10 * i]})
+    RAILS.append({"id": 920 + i, "tags": dict(tags), "nodes": [9002 + 10 * i, 9012 + 10 * i]})
+for i in range(12):
+    NODES[9100 + i] = (LAT0 + (5.2 + i) * DLAT, LON0 + 5 * DLON + 24 * M_LON)
+NODES[9120], NODES[9121] = (LAT0 + 16 * DLAT, LON0 + 5 * DLON - 10 * M_LON), (LAT0 + 16 * DLAT, LON0 + 2 * DLON)
+_way(94, {"highway": "tertiary", "name": "Shore Road"}, [9100 + i for i in range(12)])
+_way(95, {"highway": "residential", "name": "Terminal Street"}, [9120, 9121])
+
 AREA_WAYS = {"1": {w["id"] for w in WAYS if w["id"] != 300}, "2": {300}}
 WAY_BY_ID = {w["id"]: w for w in WAYS}
 QUERIES = []
@@ -167,7 +191,8 @@ def _fake_overpass(url, query, timeout=130):
     if boxes and "(area:" not in query:               # --track road network (boxes)
         if FAULTS["all_track_requests"] or (FAULTS["big_track_requests"] and len(boxes) > 1):
             return dict(_OOM)
-        types = set(re.search(r'\["highway"~"\^\((.*?)\)\$"\]', query).group(1).split("|"))
+        kinds = {k: set(v.split("|")) for k, v in re.findall(r'(way\["\w+"|node\["\w+")~"\^\((.*?)\)\$"\]', query)}
+        types = kinds.get('way["highway"', set())
         inside = lambda n: any(s <= NODES[n][0] <= nn and w <= NODES[n][1] <= e for s, w, nn, e in boxes)
         used = set()
         for w in WAYS:
@@ -176,6 +201,13 @@ def _fake_overpass(url, query, timeout=130):
             if w["tags"].get("highway") in types and any(inside(n) for n in w["nodes"]):
                 elements.append({"type": "way", "id": w["id"], "tags": w["tags"], "nodes": w["nodes"]})
                 used |= set(w["nodes"])
+        for w in RAILS:
+            if w["tags"]["railway"] in kinds.get('way["railway"', ()) and any(inside(n) for n in w["nodes"]):
+                elements.append({"type": "way", "id": w["id"], "tags": w["tags"], "nodes": w["nodes"]})
+                used |= set(w["nodes"])
+        for n, tags in STOPS:
+            if tags["railway"] in kinds.get('node["railway"', ()) and inside(n):
+                elements.append({"type": "node", "id": n, "lat": NODES[n][0], "lon": NODES[n][1], "tags": tags})
         elements += [{"type": "node", "id": n, "lat": NODES[n][0], "lon": NODES[n][1]} for n in used]
         return {"elements": elements}
 
@@ -1977,6 +2009,186 @@ def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True, taxiin
         pts += taxi(on + 40, ord_[1] + 0.004, ord_[2] + 0.012, -0.5, 0, ["automotive"] * 4 + ["walking"] * 2 + ["cycling"] * 4)
     pts += [(on + late + 20 * i, ord_[1] - 0.0002 * i, ord_[2] + 0.012, 10.0, "walking") for i in range(12)]
     return pts
+
+
+# ---------------------------------------------------------------------------
+# Train rides (road_trains.py)
+# ---------------------------------------------------------------------------
+
+def metro(r, east=0.0):
+    """A place r rows up the subway line, some metres east of its western track."""
+    return LAT0 + r * DLAT, LON0 + 5 * DLON + east * M_LON
+
+
+def subway_day(label="walking", back=False):
+    """A recording: a walk to the subway, a ride to its other end (no fixes in the tunnel but one
+    at the station on the way; every 10 s in the open) and a walk from it: (seconds, lat, lon,
+    accuracy, activity)."""
+    pts = [(14 * i, *metro(5.2 - 0.09 * (12 - i), -14 - 3 * (i % 2)), 9.0, "walking") for i in range(13)]
+    pts.append((168 + 330, *metro(10.0, 22), 20.0, label))      # "Middle", from its Wi-Fi
+    for i in range(10):                                         # out in the open, 8 m/s
+        pts.append((168 + 400 + 10 * i, *metro(12.1 + 0.42 * i, 3 + 4 * (-1) ** i), 12.0, "automotive" if i % 3 else label))
+    end = pts[-1][0] + 90
+    pts += [(end + 14 * i, LAT0 + 16 * DLAT, LON0 + 5 * DLON - (12 + 18 * i) * M_LON, 9.0, "walking") for i in range(14)]
+    if back:
+        pts = [(pts[-1][0] - p[0], *p[1:]) for p in reversed(pts)]
+    return pts
+
+
+def car_beside(gap=False):
+    """The same way by car, on the road beside the tracks."""
+    walk = [(14 * i, *metro(5.2 - 0.09 * (12 - i), 26), 9.0, "walking") for i in range(13)]
+    drive = [(200 + 10 * i, *metro(5.25 + 0.55 * i, 24 + 3 * (-1) ** i), 8.0, "walking" if i < 2 else "automotive") for i in range(20)]
+    if gap:
+        drive = [p for i, p in enumerate(drive) if not 4 < i < 11]
+    t = drive[-1][0] + 40
+    return walk + drive + [(t + 14 * i, LAT0 + 16 * DLAT, LON0 + 5 * DLON - 18 * i * M_LON, 9.0, "walking") for i in range(14)]
+
+
+def subway_timeline(kind="IN_SUBWAY"):
+    """The ride in Google Timeline: a point every minute or two, and what it was."""
+    t = lambda m: f"2026-10-30T09:{m:02d}:00.000-04:00"                          # noqa: E731
+    pt = lambda r, e: "{:.7f}°, {:.7f}°".format(*metro(r, e))                     # noqa: E731
+    path = [(1, 5.3, 30), (4, 10.1, -25), (6, 13.0, 40), (7, 14.8, -20), (9, 15.9, 30)]
+    return {"semanticSegments": [
+        {"startTime": t(0), "endTime": t(10), "timelinePath": [{"point": pt(r, e), "time": t(m)} for m, r, e in path]},
+        {"startTime": t(0), "endTime": t(10), "activity": {
+            "start": {"latLng": pt(5.2, 40)}, "end": {"latLng": pt(16, -40)}, "topCandidate": {"type": kind}}}]}
+
+
+class TrainTests(TempDirTest):
+    def rides(self, pts):
+        write_recording("rec.csv", pts)
+        points = rt.travel_points(*rt.read_track_file("rec.csv")[:3])
+        return points, tr.find_rides(points)
+
+    def trains(self, pts):
+        ways = RAILS + [{"id": -n, "tags": t, "nodes": [n]} for n, t in STOPS] + WAYS
+        rails = tr.Rails(ways, NODES, "EPSG:32618")
+        net = rt.RoadNetwork(ways, NODES, "other", "EPSG:32618")
+        roads = lambda r: rt.match_trip(net, rt.Trip("other", r.points))               # noqa: E731
+        return [t for r in self.rides(pts)[1] for t in tr.find_trains(r, rails, roads)]
+
+    def tracks(self, train):
+        """Which of the two tracks it's on: 1, the western, or 2."""
+        west = LineString([rt.Transformer.from_crs("EPSG:4326", "EPSG:32618", always_xy=True).transform(*metro(r)[::-1])
+                           for r in (5, 17)])
+        return {1 if west.distance(line.interpolate(0.5, normalized=True)) < 2 else 2 for line, _ in train.result.lines}
+
+    # -- stretches that weren't on foot
+
+    def test_a_ride_is_what_lies_between_two_walks(self):
+        rides = self.rides(subway_day())[1]
+        self.assertEqual(len(rides), 1)
+        r = rides[0]
+        self.assertTrue(r.first and r.last and r.dense and not r.known)
+        self.assertEqual((r.points[0].t - T_DAY).total_seconds(), 168, "the last fix before the tunnel")
+        self.assertEqual((r.points[-1].t - T_DAY).total_seconds(), 658, "the last one on it")
+
+    def test_walking_running_and_waiting_are_not_rides(self):
+        walk = [(12 * i, *ll(0, 0.09 * i), 8.0, "walking") for i in range(50)]
+        self.assertEqual(self.rides(walk)[1], [])
+        jog = [(5 * i, *ll(0, 0.09 * i), 8.0, "running") for i in range(50)]
+        self.assertEqual(self.rides(jog)[1], [], "3.6 m/s, and the phone says running")
+        self.assertEqual(len(self.rides([(*p[:4], "walking") for p in jog])[1]), 1, "too fast for walking")
+        jumpy = [(15 * i, *ll(0, 0.25 * (i % 2)), 40.0, "walking") for i in range(40)]
+        self.assertEqual(self.rides(jumpy)[1], [], "a fix that jumps about indoors")
+
+    def test_too_fast_for_walking(self):
+        # The phone says "walking" all through a drive.
+        pts = [(12 * i, *ll(0, 0.09 * i), 8.0, "walking") for i in range(20)]
+        t, c = pts[-1][0], 0.09 * 19
+        pts += [(t + 10 * i, *ll(0, c + 0.55 * i), 8.0, "walking") for i in range(1, 6)]
+        t, c = pts[-1][0], c + 0.55 * 5
+        pts += [(t + 12 * i, *ll(0.09 * i, c), 8.0, "walking") for i in range(1, 12)]
+        points = self.rides(pts)[0]
+        trips = rt.split_trips(tr.not_on_foot(points))
+        self.assertEqual([t.category for t in trips], ["walk", "drive", "walk"])
+        self.assertAlmostEqual(rt.trip_length_km(trips[1]) * 1000, 550, delta=60)
+        self.assertEqual(trips[0].points[-1].t, trips[1].points[0].t, "nothing lost between them")
+        # and a day where the phone was right is left alone
+        points = self.rides(drive_along([(0, 0), (0, 5)], 60))[0]
+        self.assertIs(tr.not_on_foot(points), points)
+
+    # -- train or not
+
+    def test_a_subway_ride(self):
+        for back in (False, True):
+            train, = self.trains(subway_day(back=back))
+            ends = ("Quebec Street", "North End")
+            self.assertEqual((train.start, train.end), ends[::-1] if back else ends)
+            self.assertEqual(train.name, "Test Metro - Red Line")
+            self.assertEqual(self.tracks(train), {1} if back else {2}, "the track for its direction")
+            self.assertAlmostEqual(sum(line.length for line, _ in train.result.lines), 10.8 * 200, delta=30)
+
+    def test_a_car_beside_the_tracks_is_not_a_train(self):
+        self.assertEqual(self.trains(car_beside()), [])
+        self.assertEqual(self.trains(car_beside(gap=True)), [], "even without a signal for a minute")
+
+    def test_a_bus_over_the_tunnel_is_not_a_train(self):
+        bus = [p for p in car_beside() if p[1] < metro(10.1)[0]]
+        t = bus[-1][0] + 30
+        bus += [(t + 14 * i, *metro(10.0, 30 + 18 * i), 9.0, "walking") for i in range(14)]
+        self.assertEqual(self.trains(bus), [], "good fixes between stations: not underground")
+
+    def test_far_from_a_station_is_not_a_train(self):
+        self.assertEqual(self.trains([(p[0], p[1] + 3 * DLAT, *p[2:]) for p in subway_day()]), [])
+
+    def test_dropped_off_at_the_station(self):
+        # A car to the entrance, a few steps, and the train.
+        car = [(10 * i, *metro(5.2, -12 - 100 * (15 - i)), 7.0, "automotive") for i in range(16)]
+        pts = car + [(p[0] + 60, *p[1:]) for p in subway_day() if p[0] >= 140]
+        self.assertEqual(len(self.rides(pts)[1]), 1, "one stretch, as you hardly walked")
+        train, = self.trains(pts)
+        self.assertEqual((train.start, train.end), ("Quebec Street", "North End"))
+
+    def test_keep_right_where_the_map_says_nothing(self):
+        bare = [dict(w, tags={k: v for k, v in w["tags"].items() if "direction" not in k}) for w in RAILS]
+        sides = lambda ways: {w["tags"].get("railway:preferred_direction") for w in tr.keep_right(ways, NODES, "EPSG:32618")}  # noqa: E731
+        self.assertEqual(sides(bare), {"forward?"}, "each is drawn the way trains use it")
+        self.assertEqual(sides([dict(w, nodes=w["nodes"][::-1]) for w in bare]), {"backward?"})
+        self.assertEqual(sides(bare[:1]), {None}, "a single track goes both ways")
+
+    # -- whole runs
+
+    def run_day(self, pts, *extra):
+        write_recording("day.csv", pts)
+        code, out, _ = run_main(["--track", "day.csv", "--no-outlines", "--source", "osm", *extra])
+        self.assertEqual(code, 0, out)
+        return out
+
+    def test_a_day_with_a_subway_ride(self):
+        out = self.run_day(subway_day())
+        self.assertIn("Quebec Street to North End (Test Metro - Red Line), 2.2 km of track.", out)
+        self.assertRegex(out, r"3 trip\(s\): train 2\.\d km, walk 0\.5 km")
+        poly = read_kml("track_day_osm.kml")
+        self.assertTrue(poly.contains(at(8, 5, 4)), "in the tunnel, on the northbound track")
+        self.assertFalse(poly.contains(at(8, 5, -1)), "not the other one")
+        self.assertFalse(poly.contains(at(8, 5, 24)), "and not the road beside it")
+
+    def test_trains_can_be_left_out(self):
+        out = self.run_day(subway_day(), "--travel-modes", "drive,walk,bike,other")
+        self.assertIn("Trains aren't among the trips to include", out)
+        self.assertRegex(out, r"2 trip\(s\): walk 0\.5 km")
+        self.assertFalse(read_kml("track_day_osm.kml").contains(at(8, 5, 4)))
+
+    def test_a_drive_costs_no_extra_download(self):
+        out = self.run_day(drive_along([(0, 0), (0, 3), (4, 3)], 60))
+        self.assertEqual(len(QUERIES), 1)
+        self.assertIn('way["railway"~', QUERIES[0])
+        self.assertNotIn("Train:", out)
+
+    def test_timeline_says_it_was_a_train(self):
+        with open("t.json", "w", encoding="utf-8") as fh:
+            json.dump(subway_timeline(), fh)
+        code, out, _ = run_main(["--track", "t.json", "--no-outlines", "--source", "osm"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Quebec Street to North End (Test Metro - Red Line)", out)
+        self.assertIn("1 trip(s): train", out)
+        with open("t.json", "w", encoding="utf-8") as fh:
+            json.dump(subway_timeline("FLYING"), fh)
+        code, out, _ = run_main(["--track", "t.json", "--no-outlines", "--source", "osm"])
+        self.assertEqual(code, 1, "a flight still isn't mapped")
 
 
 AIR_KMZ_FLIGHT = """		<Placemark>

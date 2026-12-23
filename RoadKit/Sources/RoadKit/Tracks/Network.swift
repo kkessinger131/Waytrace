@@ -38,7 +38,7 @@ public final class RoadNetwork {
         self.utm = utm
         let allowed = Set(TrackRules.networkTypes[category] ?? TrackRules.networkTypes["other"]!)
         for w in ways {
-            let hw = w.tags["highway"] ?? ""
+            let hw = category == "train" ? Trains.railType(w.tags) : w.tags["highway"] ?? ""
             guard allowed.contains(hw) else { continue }
             let ns = w.nodes.filter { nodes[$0] != nil }
             if ns.count < 2 { continue }
@@ -69,6 +69,7 @@ public final class RoadNetwork {
     /// _cost_factors: (forward, backward) multipliers. Against a one-way is allowed but
     /// expensive, so a bad tag or a mislabelled trip can't derail the match.
     func costFactors(_ tags: Tags, _ hw: String) -> (Double, Double) {
+        if category == "train" { return RoadNetwork.railFactors(tags) }
         var base = category == "other" && TrackRules.pedTypes.contains(hw) ? 1.5 : 1.0
         if category == "drive" || category == "other" { base *= TrackRules.roadClassCost[hw] ?? 1.0 }
         if category == "walk" { return (base, base) }
@@ -81,6 +82,17 @@ public final class RoadNetwork {
         else if ["roundabout", "circular"].contains(tags["junction"] ?? "") || hw == "motorway" { fwd = true; bwd = false }
         let wrong = category == "other" ? 3.0 : 5.0
         return (base * (fwd ? 1 : wrong), base * (bwd ? 1 : wrong))
+    }
+
+    /// _rail_factors: trains nearly always run on their own direction's track, and not through
+    /// yards. The other track is a few metres away, too close for GPS to tell, so a small
+    /// preference is enough; trains do run on the wrong track now and then. ("?": Trains.keepRight)
+    static func railFactors(_ tags: Tags) -> (Double, Double) {
+        let base = ["crossover": 2.0, "siding": 3.0, "spur": 5.0, "yard": 5.0][tags["service"] ?? ""] ?? 1.0
+        let way = tags["railway:preferred_direction"] ?? ["yes": "forward", "-1": "backward"][tags["oneway"] ?? ""] ?? ""
+        let (f, b) = ["forward": (1.0, 1.6), "backward": (1.6, 1.0),
+                      "forward?": (1.0, 1.3), "backward?": (1.3, 1.0)][way] ?? (1.1, 1.1)
+        return (base * f, base * b)
     }
 
     func candidates(_ x: Double, _ y: Double, _ radius: Double, k: Int = 5) -> [Candidate] {

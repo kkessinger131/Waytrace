@@ -563,11 +563,12 @@ struct TrackSections: View {
             Toggle("Driving", isOn: $form.drive)
             Toggle("Walking", isOn: $form.walk)
             Toggle("Cycling", isOn: $form.bike)
+            Toggle("Trains", isOn: $form.train)
             Toggle("Mode unknown", isOn: $form.other)
         } header: {
             Text("Trips to include").foregroundStyle(bad.contains("modes") ? Color.red : Color.secondary)
         } footer: {
-            Text("Flights, trains and ferries are always left out of the roads, and so are stops.")
+            Text("Train, subway and tram rides are drawn on the track they used, from OpenStreetMap. Flights and ferries are always left out of the roads, and so are stops.")
         }
 
         SourceSection(source: $form.source, track: true)

@@ -27,7 +27,7 @@ struct SessionDetailView: View {
             form.dateKind = .all
             form.shape.output = ""
             form.recordings = false     // just this recording, not every other one
-            if form.modes.isEmpty { form.drive = true; form.walk = true; form.bike = true; form.other = true }
+            form.pickSomeTrips()
             let (argv, _) = form.build()
             let label = "Roads traveled: " + (session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
             if roads.run(argv, label: label) != nil {

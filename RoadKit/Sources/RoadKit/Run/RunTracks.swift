@@ -2,6 +2,7 @@ import Foundation
 
 /// The OSM roads for a whole --track run, downloaded once: every grid cell any trip passes
 /// through is fetched in one pass, then each trip group takes the ways near its own cells.
+/// Railway tracks and stations come along for the stretches that may have been on a train.
 final class TrackRoads {
     var ways: [Int64: NetWay] = [:]
     var order: [Int64] = []
@@ -9,13 +10,23 @@ final class TrackRoads {
     var missing = Set<Tracks.Cell>()
     var wayCells: [Int64: Set<Tracks.Cell>] = [:]
 
-    init(_ engine: RoadToKML, _ trips: [Trip], wait: Bool) throws {
+    init(_ engine: RoadToKML, _ trips: [Trip], rides: [Ride] = [], wait: Bool) throws {
         var cellTypes: [Tracks.Cell: Set<String>] = [:], cellOrder: [Tracks.Cell] = []
-        for t in trips {
-            for c in Tracks.tripCells(t).sorted() {
+        func add(_ cells: Set<Tracks.Cell>, _ types: Set<String>) {
+            for c in cells.sorted() {
                 if cellTypes[c] == nil { cellOrder.append(c) }
-                cellTypes[c, default: []].formUnion(TrackRules.networkTypes[t.category] ?? [])
+                cellTypes[c, default: []].formUnion(types)
             }
+        }
+        let rails = Set(TrackRules.networkTypes["train"]!)
+        for t in trips {
+            add(Tracks.tripCells(t), Set(TrackRules.networkTypes[t.category] ?? []).union(rides.isEmpty ? [] : rails))
+        }
+        for r in rides {
+            for p in [r.points[0], r.points[r.points.count - 1]] {
+                add(Trains.endCells(p), (cellTypes[Tracks.pointCell(p.lat, p.lon)] ?? []).union(rails))
+            }
+            add(Trains.gapCells(r), rails)
         }
         var byTypes: [Set<String>: Set<Tracks.Cell>] = [:], typeOrder: [Set<String>] = []
         for c in cellOrder {
@@ -53,8 +64,10 @@ final class TrackRoads {
             let pts = ways[wid]!.nodes.compactMap { nodes[$0] }
             wayCells[wid] = pts.isEmpty ? [] : Tracks.lineCells(pts)
         }
-        engine.log("  \(ways.count) OSM road way(s) downloaded" + (missing.isEmpty ? "." : "; \(missing.count) map cell(s) couldn't be downloaded."))
+        engine.log("  \(TrackRoads.countRoads(ways.values)) OSM road way(s) downloaded" + (missing.isEmpty ? "." : "; \(missing.count) map cell(s) couldn't be downloaded."))
     }
+
+    static func countRoads(_ ways: some Sequence<NetWay>) -> Int { ways.reduce(0) { $0 + ($1.tags["highway"] == nil ? 0 : 1) } }
 
     func markMissing(_ boxes: [Box]) {
         let d = Tracks.cellDeg
@@ -78,17 +91,29 @@ final class TrackRoads {
 extension RoadToKML {
     /// build_network_query: all roads of the given types in each (south, west, north, east) box.
     static func buildNetworkQuery(_ boxes: [Box], _ types: Set<String>) -> String {
-        let t = types.sorted().joined(separator: "|")
-        let lines = boxes.map { "  way[\"highway\"~\"^(\(t))$\"](\(PyFmt.f($0.s, 6)),\(PyFmt.f($0.w, 6)),\(PyFmt.f($0.n, 6)),\(PyFmt.f($0.e, 6)));" }
+        let roads = types.filter { !$0.hasPrefix("railway:") }.sorted().joined(separator: "|")
+        let rails = types.filter { $0.hasPrefix("railway:") }.map { String($0.dropFirst(8)) }.sorted().joined(separator: "|")
+        var lines: [String] = []
+        for b in boxes {
+            let box = "(\(PyFmt.f(b.s, 6)),\(PyFmt.f(b.w, 6)),\(PyFmt.f(b.n, 6)),\(PyFmt.f(b.e, 6)));"
+            if !roads.isEmpty { lines.append("  way[\"highway\"~\"^(\(roads))$\"]\(box)") }
+            if !rails.isEmpty {
+                lines.append("  way[\"railway\"~\"^(\(rails))$\"]\(box)")
+                lines.append("  node[\"railway\"~\"^(\(Trains.stations.joined(separator: "|")))$\"]\(box)")
+            }
+        }
         return "[out:json][timeout:180];\n(\n" + lines.joined(separator: "\n") + "\n);\nout body;\n>;\nout skel qt;\n"
     }
 
-    /// parse_overpass_network
+    /// parse_overpass_network: a station is kept as a way of its one node, with the node's id
+    /// made negative.
     static func parseNetwork(_ data: OverpassReply) -> ([NetWay], [Int64: LatLon]) {
         var nodes: [Int64: LatLon] = [:], ways: [NetWay] = []
         for e in data.elements {
-            if e.type == "node", let la = e.lat, let lo = e.lon { nodes[e.id] = (la, lo) }
-            else if e.type == "way" { ways.append(NetWay(id: e.id, tags: e.tags, nodes: e.nodes)) }
+            if e.type == "node", let la = e.lat, let lo = e.lon {
+                nodes[e.id] = (la, lo)
+                if e.tags["railway"] != nil { ways.append(NetWay(id: -e.id, tags: e.tags, nodes: [e.id])) }
+            } else if e.type == "way" { ways.append(NetWay(id: e.id, tags: e.tags, nodes: e.nodes)) }
         }
         return (ways, nodes)
     }
@@ -116,6 +141,37 @@ extension RoadToKML {
         }
         let (w, n) = RoadToKML.parseNetwork(data)
         return (w, n, true)
+    }
+
+    /// _find_trains: the train rides among the stretches that weren't on foot.
+    func findTrains(_ rides: [Ride], _ osmRoads: TrackRoads) throws -> [TrainRide] {
+        var trains: [TrainRide] = []
+        for ride in rides {
+            try checkCancel()
+            let ends = [ride.points[0], ride.points[ride.points.count - 1]]
+            let cells = ends.reduce(Trains.gapCells(ride).union(Tracks.tripCells(Trip("train", ride.points)))) { $0.union(Trains.endCells($1)) }
+            let (ways, nodes, _) = osmRoads.forCells(cells)
+            let utm = UTM(longitudes: ride.points.map(\.lon))
+            var net: RoadNetwork?
+            let found = try Trains.findTrains(ride, Trains.Rails(ways, nodes, utm)) { part in
+                let roads = net ?? RoadNetwork(ways, nodes, category: "other", utm: utm)
+                net = roads
+                return try Tracks.matchTrip(roads, Trip("other", part.points))
+            }
+            trains += found
+            if ride.known && found.isEmpty {
+                let a = ride.points[0].t!.localTime.format("yyyy-MM-dd HH:mm")
+                log("  Note: the train ride from \(a) doesn't fit any track on the map; it's left out.")
+            }
+        }
+        trains = Tracks.stableSorted(trains) { $0.points[0].t! < $1.points[0].t! }
+        for t in trains {
+            let a = t.points[0].t!.localTime.format("yyyy-MM-dd HH:mm"), b = t.points[t.points.count - 1].t!.localTime.format("HH:mm")
+            let places = t.start.isEmpty || t.end.isEmpty ? "" : ", \(t.start) to \(t.end)"
+            let line = t.name.isEmpty ? "" : " (\(t.name))"
+            log("  Train: \(a) to \(b)\(places)\(line), \(PyFmt.f(RoadToKML.km(t.result.lines), 1)) km of track.")
+        }
+        return trains
     }
 
     func trackOutputName(_ o: Options, _ sourceTags: [String], tag: String? = nil) -> String {
@@ -258,9 +314,11 @@ extension RoadToKML {
         log(RoadToKML.rule)
         log(o.lineOnly ? "  Output: line only" : "  Source: \(label)")
 
-        var trips: [Trip], flights: [String] = []
+        var trips: [Trip], flights: [String] = [], rides: [Ride] = []
+        let points: [TrackPoint], photos: [Photo], around: [Trip]
+        let ground = travel.filter { $0 != "train" }
         do {
-            let photos = try o.photos.map { try readPhotos($0) } ?? []
+            photos = try o.photos.map { try readPhotos($0) } ?? []
             var files: [(path: String, data: Data)] = []
             for p in o.track! {
                 do { files.append((p, try Data(contentsOf: resolvePath(p)))) } catch {
@@ -280,16 +338,40 @@ extension RoadToKML {
             let hops = Flights.findHops(read.points, eve: read.eve)
             if o.flights { flights = try findFlights(hops) }
             read.points = Flights.withoutAir(read.points, hops, log: { [unowned self] in self.log($0) })
-            trips = Tracks.tripsFromPoints(read.points, read.activities, read.visits, travelModes: travel,
-                                           log: { [unowned self] in self.log($0) })
-            if !trips.isEmpty && !photos.isEmpty {
-                trips = Tracks.addPhotos(trips, photos, log: { [unowned self] in self.log($0) })
+            // Where the phone's "walking" can't be right it's taken back; what wasn't on foot may
+            // have been a train, which the map decides below.
+            points = Trains.notOnFoot(Tracks.travelPoints(read.points, read.activities, read.visits,
+                                                          log: { [unowned self] in self.log($0) }))
+            trips = Tracks.splitTrips(points, travelModes: ground)
+            if useOSM {
+                rides = Trains.findRides(points)
+                if travel.contains("train") {
+                    rides += Tracks.splitTrips(points, travelModes: ["train"]).map {
+                        Ride(points: $0.points, first: false, last: false, dense: false, known: true)
+                    }
+                }
             }
+            around = trips.isEmpty || photos.isEmpty ? trips : Tracks.addPhotos(trips, photos, log: { _ in })
         } catch let e as InputError {
             throw fail(e.description)
         } catch let e as XMLParseError {
             throw fail(e.description)
         }
+        let osmRoads = useOSM && !(trips.isEmpty && rides.isEmpty) ? try TrackRoads(self, around, rides: rides, wait: o.wait) : nil
+        var trains = try osmRoads.map { try findTrains(rides, $0) } ?? []
+        if !trains.isEmpty {
+            trips = Tracks.splitTrips(Trains.label(points, trains), travelModes: ground)
+            if !travel.contains("train") {
+                log("  Trains aren't among the trips to include, so that's left out.")
+                trains = []
+            }
+        }
+        if !trips.isEmpty && !photos.isEmpty {
+            trips = Tracks.addPhotos(trips, photos, log: { [unowned self] in self.log($0) })
+        }
+        trips = Tracks.inOrder(trips + trains.map(\.trip))
+        // both are in order of time, so the first train trip is the first train's
+        let onTrack = Dictionary(uniqueKeysWithValues: zip(trips.filter { $0.category == "train" }.map(\.uid), trains))
         if trips.isEmpty, let last = flights.last {
             log("\nDone. No trips on the ground to map; \(flights.count) flight(s) saved.\n")
             return last
@@ -303,7 +385,6 @@ extension RoadToKML {
 
         var layers: [Layer] = [], used = Set<String>()
         var totalGaps = 0, unmatched = 0
-        let osmRoads = useOSM ? try TrackRoads(self, trips, wait: o.wait) : nil
         let groups = groupTripsOverride?(trips) ?? Tracks.groupTrips(trips)
         for (gi, group) in groups.enumerated() {
             try checkCancel()
@@ -316,10 +397,12 @@ extension RoadToKML {
 
             // OSM, from the one download made for the whole run
             var osmRes: [Int: (RoadNetwork, MatchResult)] = [:], osmNets: [String: RoadNetwork] = [:]
+            let onRoads = group.filter { onTrack[$0.uid] == nil }
             if let osmRoads {
                 let (ways, nodes, complete) = osmRoads.forCells(cells)
-                log("  \(ways.count) OSM road way(s) around the track.")
-                if ways.isEmpty {
+                let roads = TrackRoads.countRoads(ways)
+                log("  \(roads) OSM road way(s) around the track.")
+                if roads == 0 && !onRoads.isEmpty {
                     if complete {
                         let b = boxes[0]
                         log("  WARNING: Overpass answered but found no roads for these trips (first area: south \(PyFmt.repr(b.s)), west \(PyFmt.repr(b.w)), north \(PyFmt.repr(b.n)), east \(PyFmt.repr(b.e))).")
@@ -328,7 +411,7 @@ extension RoadToKML {
                     }
                 } else {
                     if !complete { log("  WARNING: part of the OSM road data is missing.") }
-                    for t in group {
+                    for t in onRoads {
                         let net = osmNets[t.category] ?? RoadNetwork(ways, nodes, category: t.category, utm: utm)
                         osmNets[t.category] = net
                         osmRes[t.uid] = (net, try Tracks.matchTrip(net, t))
@@ -338,7 +421,7 @@ extension RoadToKML {
 
             // TIGER/Line, for every trip or only where OSM came up short
             var needTiger: [Trip] = []
-            for t in group {
+            for t in onRoads {
                 let r = osmRes[t.uid]
                 let offRoad = r.map { Double($0.1.skipped) >= max(3, 0.1 * Double(t.points.count)) } ?? false
                 if tigerAll || (tigerFill && (r == nil || r!.1.lines.isEmpty || r!.1.breaks > 0 || offRoad
@@ -374,6 +457,11 @@ extension RoadToKML {
                     log("  \(stamp)  OSM went the long way round here (a road missing from OSM?); using TIGER/Line for this trip.")
                     oRes = nil
                     oLines = []
+                }
+                if let track = onTrack[t.uid]?.result {
+                    layers.append(Layer(track.lines, crs, "osm"))
+                    used.insert("osm")
+                    parts.append("\(PyFmt.f(RoadToKML.km(track.lines), 1)) km of track")
                 }
                 if let oRes, !oLines.isEmpty {
                     layers.append(Layer(oLines, crs, "osm", wayIDs: oRes.1.wayIDs,

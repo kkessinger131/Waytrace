@@ -379,9 +379,18 @@ extension Tracks {
     static func tripsFromPoints(_ points: [TrackPoint], _ activities: [Activity], _ visits: [Visit],
                                 travelModes: [String] = TrackRules.categories, gapMinutes: Double = 10,
                                 log: (String) -> Void) -> [Trip] {
-        var points = assignModes(points, activities)
-        points = dropVisits(points, visits, activities: activities, log: log)
+        splitTrips(travelPoints(points, activities, visits, log: log), travelModes: travelModes, gapMinutes: gapMinutes)
+    }
 
+    /// travel_points: the points with the files' travel modes, less those from while you
+    /// stayed somewhere.
+    static func travelPoints(_ points: [TrackPoint], _ activities: [Activity], _ visits: [Visit],
+                             log: (String) -> Void) -> [TrackPoint] {
+        dropVisits(assignModes(points, activities), visits, activities: activities, log: log)
+    }
+
+    /// split_trips: split points that have their travel modes (travelPoints) into trips.
+    static func splitTrips(_ points: [TrackPoint], travelModes: [String] = TrackRules.categories, gapMinutes: Double = 10) -> [Trip] {
         let wanted = Set(travelModes)
         var segOrder: [String] = [], groups: [String: [TrackPoint]] = [:]
         for p in points {
@@ -406,7 +415,7 @@ extension Tracks {
             var prev: TrackPoint?
             for p in pts {
                 let pc = TrackRules.category(p.mode)
-                if pc == "skip" {
+                if pc == "skip" || (pc == "train" && !wanted.contains("train")) {
                     flush()
                     cur = []; cat = nil; prev = nil
                     continue
@@ -422,6 +431,7 @@ extension Tracks {
                         split = true
                     }
                     if let pc, let cat, pc != cat { split = true }
+                    if pc != cat && (pc == "train" || cat == "train") { split = true }
                 }
                 if split {
                     flush()
@@ -434,7 +444,12 @@ extension Tracks {
             flush()
         }
         trips = trips.filter { $0.points.count >= 2 && length($0.points) >= 50 }
-        trips = stableSorted(trips) { a, b in
+        return inOrder(trips)
+    }
+
+    /// Trips by when they started, numbered.
+    static func inOrder(_ trips: [Trip]) -> [Trip] {
+        var trips = stableSorted(trips) { a, b in
             (a.points[0].t?.date ?? .distantPast) < (b.points[0].t?.date ?? .distantPast)
         }
         for i in trips.indices { trips[i].uid = i + 1 }
@@ -462,19 +477,22 @@ extension Tracks {
         var cells = Set<Cell>()
         var pts = trip.points
         if pts.count == 1 { pts = pts + pts }
-        for (a, b) in zip(pts, pts.dropFirst()) {
-            let gap = dist(a, b)
-            let r = corridorRadius(gap)
-            let n = max(1, Int(gap / 100))
-            for k in 0...n {
-                let lat = a.lat + (b.lat - a.lat) * Double(k) / Double(n)
-                let lon = a.lon + (b.lon - a.lon) * Double(k) / Double(n)
-                let dlat = r / 111320.0
-                let dlon = r / (111320.0 * max(0.2, cos(lat * .pi / 180)))
-                for row in Int(floor((lat - dlat) / cellDeg))...Int(floor((lat + dlat) / cellDeg)) {
-                    for col in Int(floor((lon - dlon) / cellDeg))...Int(floor((lon + dlon) / cellDeg)) {
-                        cells.insert(Cell(r: row, c: col))
-                    }
+        for (a, b) in zip(pts, pts.dropFirst()) { cells.formUnion(corridorCells(a, b, corridorRadius(dist(a, b)))) }
+        return cells
+    }
+
+    /// corridor_cells: the grid cells within r metres of the straight line between two points.
+    static func corridorCells(_ a: TrackPoint, _ b: TrackPoint, _ r: Double) -> Set<Cell> {
+        var cells = Set<Cell>()
+        let n = max(1, Int(dist(a, b) / 100))
+        for k in 0...n {
+            let lat = a.lat + (b.lat - a.lat) * Double(k) / Double(n)
+            let lon = a.lon + (b.lon - a.lon) * Double(k) / Double(n)
+            let dlat = r / 111320.0
+            let dlon = r / (111320.0 * max(0.2, cos(lat * .pi / 180)))
+            for row in Int(floor((lat - dlat) / cellDeg))...Int(floor((lat + dlat) / cellDeg)) {
+                for col in Int(floor((lon - dlon) / cellDeg))...Int(floor((lon + dlon) / cellDeg)) {
+                    cells.insert(Cell(r: row, c: col))
                 }
             }
         }

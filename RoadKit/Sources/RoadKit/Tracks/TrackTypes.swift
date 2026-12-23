@@ -86,10 +86,11 @@ public enum TrackRules {
                                           "IN_TWO_WHEELER_VEHICLE"]
     static let walkModes: Set<String> = ["WALKING", "WALK", "ON_FOOT", "RUNNING", "HIKING"]
     static let bikeModes: Set<String> = ["CYCLING", "CYCLE", "ON_BICYCLE", "BIKING"]
-    static let skipModes: Set<String> = ["FLYING", "IN_TRAIN", "IN_RAIL_VEHICLE", "IN_SUBWAY", "IN_TRAM", "IN_FERRY",
-                                         "SAILING", "BOATING", "IN_CABLECAR", "IN_FUNICULAR", "IN_GONDOLA_LIFT",
+    static let trainModes: Set<String> = ["IN_TRAIN", "IN_RAIL_VEHICLE", "IN_SUBWAY", "IN_TRAM", "IN_FUNICULAR"]
+    static let skipModes: Set<String> = ["FLYING", "IN_FERRY",
+                                         "SAILING", "BOATING", "IN_CABLECAR", "IN_GONDOLA_LIFT",
                                          "SKIING", "KAYAKING", "ROWING", "SURFING", "SWIMMING", "STILL"]
-    public static let categories = ["drive", "walk", "bike", "other"]
+    public static let categories = ["drive", "walk", "bike", "other", "train"]
 
     static let roads = ["motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
                         "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified",
@@ -100,13 +101,14 @@ public enum TrackRules {
         "walk": roads.filter { !$0.hasPrefix("motorway") } + foot,
         "bike": roads.filter { !$0.hasPrefix("motorway") } + foot.filter { $0 != "steps" },
         "other": roads + foot,
+        "train": ["subway", "light_rail", "rail", "tram", "monorail", "narrow_gauge", "funicular"].map { "railway:" + $0 },
     ]
     /// Ways that don't count as a junction unless the trip actually used them.
     static let minorTypes: Set<String> = ["service", "track", "footway", "path", "pedestrian", "steps", "cycleway",
                                           "bridleway", "corridor"]
     static let pedTypes = Set(foot)
-    static let spacing: [String: Double] = ["drive": 25.0, "bike": 12.0, "walk": 8.0, "other": 15.0]
-    static let vmax: [String: Double] = ["drive": 60.0, "bike": 20.0, "walk": 8.0, "other": 60.0]
+    static let spacing: [String: Double] = ["drive": 25.0, "bike": 12.0, "walk": 8.0, "other": 15.0, "train": 25.0]
+    static let vmax: [String: Double] = ["drive": 60.0, "bike": 20.0, "walk": 8.0, "other": 60.0, "train": 90.0]
     static let endStubM = 12.0
     static let noAccSigma = 35.0
     static let roadClassCost: [String: Double] = [
@@ -114,11 +116,12 @@ public enum TrackRules {
         "living_street": 1.6, "service": 1.6, "track": 2.0,
     ]
 
-    /// mode_category: "drive" / "walk" / "bike" / "skip" / "other", or nil when unknown.
+    /// mode_category: "drive" / "walk" / "bike" / "train" / "skip" / "other", or nil when unknown.
     public static func category(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
         let m = Re.sub(Re.compile("[\\s-]+"), "_", Py.strip(raw).uppercased())
         if skipModes.contains(m) { return "skip" }
+        if trainModes.contains(m) { return "train" }
         if driveModes.contains(m) { return "drive" }
         if walkModes.contains(m) { return "walk" }
         if bikeModes.contains(m) { return "bike" }

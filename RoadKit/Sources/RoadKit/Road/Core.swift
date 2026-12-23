@@ -16,6 +16,8 @@ public enum RoadWidths {
     ]
     public static let laneWidth = 3.7
     public static let fallback = 7.0
+    /// One railway track (--track's train rides).
+    public static let track = 7.5
 
     /// TIGER/Line MTFCC road classes -> approximate widths.
     public static let tiger: [String: Double] = [
@@ -45,6 +47,7 @@ public enum RoadWidths {
 
 /// get_road_width: explicit width= > tiger_width= > lanes= > highway= default table.
 public func roadWidth(_ tags: Tags) -> Double {
+    if tags["railway"] != nil && tags["highway"] == nil { return RoadWidths.track }
     if let w = tags["width"], let v = RoadWidths.pyFloat(w.replacingOccurrences(of: "m", with: "")) { return v }
     if let w = tags["tiger_width"], let v = RoadWidths.pyFloat(w) { return v }
     if let l = tags["lanes"], let n = RoadWidths.pyInt(l) { return Double(n) * RoadWidths.laneWidth }

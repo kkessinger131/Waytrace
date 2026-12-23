@@ -220,6 +220,14 @@ final class RunSummaryTests: XCTestCase {
         XCTAssertTrue(none.body.hasSuffix("Problems: a flight couldn't be looked up."), none.body)
     }
 
+    func testTrains() {
+        let ride = "  Train: 2026-10-30 09:02 to 09:12, A to B (Red Line), 2.2 km of track."
+        XCTAssertFalse(RunSummary.make(label: "x", outcome: .done, error: nil, log: [ride], outputs: ["a.kml"]).hasProblems)
+        let off = RunSummary.make(label: "x", outcome: .done, error: nil,
+                                  log: ["  Note: the train ride from 2026-10-30 09:02 doesn't fit any track on the map; it's left out."], outputs: ["a.kml"])
+        XCTAssertTrue(off.body.hasSuffix("Problems: a train ride doesn't fit any track on the map."), off.body)
+    }
+
     func testBatchWithFailures() {
         let t = RunSummary.make(label: "Batch: 3 rows", outcome: .failed, error: "ERROR: State not recognised: 'Atlantis'.",
                                 log: ["  Row 2    OK      ...", "", "  2 succeeded, 1 failed."], outputs: ["a.kml", "c.kml"])

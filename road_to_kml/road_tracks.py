@@ -48,17 +48,18 @@ MatchResult = namedtuple("MatchResult", "lines nodes way_ids used breaks skipped
 # Travel modes
 # ===========================================================================
 # Timeline / Takeout activity names -> the network a trip is matched on.
-# Anything in SKIP_MODES (flights, trains, ferries...) is dropped.
+# Anything in SKIP_MODES (flights, ferries...) is dropped.
 DRIVE_MODES = {"IN_PASSENGER_VEHICLE", "IN_VEHICLE", "IN_ROAD_VEHICLE", "IN_CAR", "DRIVING",
                "DRIVE", "IN_BUS", "IN_TAXI", "MOTORCYCLING", "IN_FOUR_WHEELER_VEHICLE",
                "IN_TWO_WHEELER_VEHICLE"}
 WALK_MODES = {"WALKING", "WALK", "ON_FOOT", "RUNNING", "HIKING"}
 BIKE_MODES = {"CYCLING", "CYCLE", "ON_BICYCLE", "BIKING"}
-SKIP_MODES = {"FLYING", "IN_TRAIN", "IN_RAIL_VEHICLE", "IN_SUBWAY", "IN_TRAM", "IN_FERRY",
-              "SAILING", "BOATING", "IN_CABLECAR", "IN_FUNICULAR", "IN_GONDOLA_LIFT",
+TRAIN_MODES = {"IN_TRAIN", "IN_RAIL_VEHICLE", "IN_SUBWAY", "IN_TRAM", "IN_FUNICULAR"}
+SKIP_MODES = {"FLYING", "IN_FERRY",
+              "SAILING", "BOATING", "IN_CABLECAR", "IN_GONDOLA_LIFT",
               "SKIING", "KAYAKING", "ROWING", "SURFING", "SWIMMING", "STILL"}
 
-CATEGORIES = ("drive", "walk", "bike", "other")   # "other" = mode unknown
+CATEGORIES = ("drive", "walk", "bike", "other", "train")   # "other" = mode unknown
 
 # OSM highway types each kind of trip can use.
 _ROADS = ["motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
@@ -70,6 +71,8 @@ NETWORK_TYPES = {
     "walk": [t for t in _ROADS if not t.startswith("motorway")] + _FOOT,
     "bike": [t for t in _ROADS if not t.startswith("motorway")] + [t for t in _FOOT if t != "steps"],
     "other": _ROADS + _FOOT,
+    "train": ["railway:" + t for t in ("subway", "light_rail", "rail", "tram", "monorail", "narrow_gauge",
+                                       "funicular")],
 }
 # Ways that don't count as a junction unless the trip actually used them.
 MINOR_TYPES = {"service", "track", "footway", "path", "pedestrian", "steps", "cycleway",
@@ -77,8 +80,8 @@ MINOR_TYPES = {"service", "track", "footway", "path", "pedestrian", "steps", "cy
 _PED_TYPES = set(_FOOT)
 
 # Matching parameters per category.
-_SPACING = {"drive": 25.0, "bike": 12.0, "walk": 8.0, "other": 15.0}   # min m between points
-_VMAX = {"drive": 60.0, "bike": 20.0, "walk": 8.0, "other": 60.0}     # m/s, sanity limit
+_SPACING = {"drive": 25.0, "bike": 12.0, "walk": 8.0, "other": 15.0, "train": 25.0}   # min m between points
+_VMAX = {"drive": 60.0, "bike": 20.0, "walk": 8.0, "other": 60.0, "train": 90.0}     # m/s, sanity limit
 END_STUB_M = 12.0     # trim pieces shorter than this at the ends of a matched stretch
 NO_ACC_SIGMA = 35.0   # m: assumed GPS error for points that don't say (Google Timeline paths)
 
@@ -100,6 +103,8 @@ def mode_category(raw):
     m = re.sub(r"[\s-]+", "_", str(raw).strip().upper())
     if m in SKIP_MODES:
         return "skip"
+    if m in TRAIN_MODES:
+        return "train"
     if m in DRIVE_MODES:
         return "drive"
     if m in WALK_MODES:
@@ -897,9 +902,17 @@ def load_trips(paths, date_spec=None, travel_modes=CATEGORIES, gap_minutes=10.0,
 def trips_from_points(points, activities, visits, travel_modes=CATEGORIES, gap_minutes=10.0,
                       log=print):
     """Split points (from read_points) into Trips of the travel modes asked for."""
-    points = _assign_modes(points, activities)
-    points = _drop_visits(points, visits, activities=activities, log=log)
+    return split_trips(travel_points(points, activities, visits, log), travel_modes, gap_minutes)
 
+
+def travel_points(points, activities, visits, log=print):
+    """The points with the files' travel modes, less those from while you stayed somewhere."""
+    points = _assign_modes(points, activities)
+    return _drop_visits(points, visits, activities=activities, log=log)
+
+
+def split_trips(points, travel_modes=CATEGORIES, gap_minutes=10.0):
+    """Split points that have their travel modes (travel_points) into Trips."""
     wanted = set(travel_modes)
     groups = defaultdict(list)
     for p in points:
@@ -921,7 +934,7 @@ def trips_from_points(points, activities, visits, travel_modes=CATEGORIES, gap_m
         prev = None
         for p in pts:
             pc = mode_category(p.mode)
-            if pc == "skip":
+            if pc == "skip" or (pc == "train" and "train" not in wanted):
                 flush()
                 cur, cat, prev = [], None, None
                 continue
@@ -936,7 +949,7 @@ def trips_from_points(points, activities, visits, travel_modes=CATEGORIES, gap_m
                         split = True
                 elif d > 5000:
                     split = True
-                if pc and cat and pc != cat:
+                if (pc and cat and pc != cat) or (pc != cat and "train" in (pc, cat)):
                     split = True
             if split:
                 flush()
@@ -948,8 +961,12 @@ def trips_from_points(points, activities, visits, travel_modes=CATEGORIES, gap_m
         flush()
 
     trips = [t for t in trips if len(t.points) >= 2 and _length(t.points) >= 50]
-    trips.sort(key=lambda t: (t.points[0].t or datetime.min.replace(tzinfo=timezone.utc)))
+    trips.sort(key=trip_start)
     return trips
+
+
+def trip_start(trip):
+    return trip.points[0].t or datetime.min.replace(tzinfo=timezone.utc)
 
 
 def _length(pts):
@@ -1445,17 +1462,22 @@ def trip_cells(trip):
     if len(pts) == 1:
         pts = pts * 2
     for a, b in zip(pts, pts[1:]):
-        gap = haversine(a.lat, a.lon, b.lat, b.lon)
-        r = _corridor_radius(gap)
-        n = max(1, int(gap / 100.0))
-        for k in range(n + 1):
-            lat = a.lat + (b.lat - a.lat) * k / n
-            lon = a.lon + (b.lon - a.lon) * k / n
-            dlat = r / 111320.0
-            dlon = r / (111320.0 * max(0.2, math.cos(math.radians(lat))))
-            for row in range(math.floor((lat - dlat) / CELL_DEG), math.floor((lat + dlat) / CELL_DEG) + 1):
-                for col in range(math.floor((lon - dlon) / CELL_DEG), math.floor((lon + dlon) / CELL_DEG) + 1):
-                    cells.add((row, col))
+        cells |= corridor_cells(a, b, _corridor_radius(haversine(a.lat, a.lon, b.lat, b.lon)))
+    return cells
+
+
+def corridor_cells(a, b, r):
+    """The grid cells within r metres of the straight line between two points."""
+    cells = set()
+    n = max(1, int(haversine(a.lat, a.lon, b.lat, b.lon) / 100.0))
+    for k in range(n + 1):
+        lat = a.lat + (b.lat - a.lat) * k / n
+        lon = a.lon + (b.lon - a.lon) * k / n
+        dlat = r / 111320.0
+        dlon = r / (111320.0 * max(0.2, math.cos(math.radians(lat))))
+        for row in range(math.floor((lat - dlat) / CELL_DEG), math.floor((lat + dlat) / CELL_DEG) + 1):
+            for col in range(math.floor((lon - dlon) / CELL_DEG), math.floor((lon + dlon) / CELL_DEG) + 1):
+                cells.add((row, col))
     return cells
 
 
@@ -1556,11 +1578,14 @@ def utm_epsg(lons):
 # ===========================================================================
 
 def parse_overpass_network(data):
-    """Overpass JSON ('out body; >; out skel') -> (ways, nodes)."""
+    """Overpass JSON ('out body; >; out skel') -> (ways, nodes). A station is kept as a way of
+    its one node, with the node's id made negative."""
     nodes, ways = {}, []
     for el in data.get("elements", []):
         if el.get("type") == "node":
             nodes[el["id"]] = (el["lat"], el["lon"])
+            if "railway" in el.get("tags", {}):
+                ways.append({"id": -el["id"], "tags": el["tags"], "nodes": [el["id"]]})
         elif el.get("type") == "way":
             ways.append({"id": el["id"], "tags": el.get("tags", {}), "nodes": el.get("nodes", [])})
     return ways, nodes
@@ -1589,7 +1614,7 @@ class RoadNetwork:
         self.way_tags = {}
         for w in ways:
             tags = w.get("tags", {})
-            hw = tags.get("highway")
+            hw = "railway:" + tags.get("railway", "") if category == "train" else tags.get("highway")
             if hw not in allowed:
                 continue
             ns = [n for n in w["nodes"] if n in nodes]
@@ -1623,6 +1648,8 @@ class RoadNetwork:
         one-way tag or a mislabelled trip can't derail the whole match
         (match_trip's `rescue` covers stretches where the expense alone
         would rule it out)."""
+        if self.category == "train":
+            return self._rail_factors(tags)
         base = 1.5 if self.category == "other" and hw in _PED_TYPES else 1.0
         if self.category in ("drive", "other"):
             base *= ROAD_CLASS_COST.get(hw, 1.0)
@@ -1643,6 +1670,18 @@ class RoadNetwork:
             fwd, bwd = True, True
         wrong = 3.0 if self.category == "other" else 5.0
         return base * (1 if fwd else wrong), base * (1 if bwd else wrong)
+
+    @staticmethod
+    def _rail_factors(tags):
+        """Trains nearly always run on their own direction's track, and not through yards.
+        (Where the map doesn't say which way a track is used, see road_trains.keep_right.)"""
+        base = {"crossover": 2.0, "siding": 3.0, "spur": 5.0, "yard": 5.0}.get(tags.get("service"), 1.0)
+        way = tags.get("railway:preferred_direction") or {"yes": "forward", "-1": "backward"}.get(tags.get("oneway"))
+        # The other track is a few metres away, too close for GPS to tell, so a small preference
+        # is enough; trains do run on the wrong track now and then. ("?": road_trains.keep_right)
+        against = {"forward": (1.0, 1.6), "backward": (1.6, 1.0),
+                   "forward?": (1.0, 1.3), "backward?": (1.3, 1.0)}.get(way, (1.1, 1.1))
+        return base * against[0], base * against[1]
 
     # -- candidates
     def candidates(self, x, y, radius, k=5):

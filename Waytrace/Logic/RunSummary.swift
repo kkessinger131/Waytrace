@@ -32,6 +32,8 @@ enum RunSummary {
                 problems.append("a flight couldn't be looked up")
             } else if t.contains("flight(s) could be it") {
                 problems.append("more than one flight fits, so pick one")
+            } else if t.hasPrefix("Note: the train ride from") {
+                problems.append("a train ride doesn't fit any track on the map")
             } else if t.contains("WARNING: some TIGER/Line data couldn't be downloaded") {
                 problems.append("some TIGER/Line data couldn't be downloaded")
             }
