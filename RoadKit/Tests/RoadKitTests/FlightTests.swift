@@ -71,7 +71,11 @@ final class FlightTests: EngineTestCase {
         let all = day(), cut = at(60)
         let before = all.filter { $0.t! < cut }, after = all.filter { $0.t! >= cut }
         XCTAssertEqual(Flights.findHops(after, eve: before).map { $0.origins[0].iata }, ["DCA"], "found on the day it landed")
-        XCTAssertTrue(Flights.findHops(after).isEmpty)
+        // Alone, each part knows its own airport, and that the rest is missing.
+        XCTAssertEqual(Flights.findHops(after).map { $0.origins.map(\.iata) + ["-"] + $0.dests.map(\.iata) }, [["-", "ORD"]])
+        XCTAssertEqual(Flights.findHops(before).map { $0.origins.map(\.iata) + ["-"] + $0.dests.map(\.iata) }, [["DCA", "-"]])
+        let ground = Flights.withoutAir(before, Flights.findHops(before))
+        XCTAssertTrue(!ground.isEmpty && ground.allSatisfy { Tracks.haversine($0.lat, $0.lon, dca.lat, dca.lon) < 10_000 }, "none left in the air")
         XCTAssertTrue(Flights.findHops([TrackPoint(at(200), ord.lat, ord.lon), TrackPoint(at(201), ord.lat, ord.lon)], eve: all).isEmpty,
                       "one that landed the day before belongs to that day")
     }

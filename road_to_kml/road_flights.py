@@ -43,6 +43,7 @@ KEEP_SPEED = 30.0                    # m/s: still part of the take-off or landin
 HOP_MIN_M = 80_000.0                 # a flight takes you at least this far
 GAP_MIN_S = 20 * 60                  # a break in the points this long and HOP_MIN_M far may be one
 LULL_S = 10 * 60                     # slow or repeated fixes in the air for up to this long are bridged
+PART_MIN_M = 20_000.0                # part of a flight, where the points begin or end in the air, is at least this
 AIRPORT_M = 8_000.0                  # you were at an airport if you were this close to it
 AIRPORT_FAR_M = 40_000.0             # ...or, with points in the air, one of the nearest two this close
 TIME_SLOP = timedelta(minutes=5)     # take-off can't be before the last point on the ground, give or take
@@ -64,7 +65,9 @@ AIRLINES = {                         # IATA -> ICAO, where people usually know t
     "BR": "EVA", "CI": "CAL", "CA": "CCA", "MU": "CES", "CZ": "CSN", "QF": "QFA", "NZ": "ANZ", "AI": "AIC",
 }
 
-Hop = namedtuple("Hop", "start end air origins dests")   # start, end: the last and first points on the ground
+# start, end: the last and first points on the ground. A flight that these points only have a part of
+# (they begin or end in the air) has no origins or no dests, and start or end is in the air then.
+Hop = namedtuple("Hop", "start end air origins dests")
 Choice = namedtuple("Choice", "ident day origin dest text")
 
 
@@ -330,8 +333,9 @@ def near_airports(lat, lon, far=False):
 
 def find_hops(points, eve=()):
     """The flights in these points: [Hop]. Each runs from the last point on the ground at one
-    airport to the first at another. `eve` is the day before's points: a flight that took off
-    then counts if it landed among `points`."""
+    airport to the first at another. `eve` is the points from before these: a flight that took off
+    then counts if it landed among `points`. Points that begin or end in the air (a recording
+    cut at midnight) give the part of the flight they have."""
     since = min((p.t for p in points if p.t is not None), default=None)
     pts = sorted((p for p in [*eve, *points] if p.t is not None), key=lambda p: p.t)
     legs = []                                       # (metres, seconds, m/s) from pts[i] to pts[i + 1]
@@ -363,15 +367,28 @@ def find_hops(points, eve=()):
             last += 1
         done = i = last + 1
         a, b = pts[first], pts[last + 1]
-        if haversine(a.lat, a.lon, b.lat, b.lon) < HOP_MIN_M or b.t < since:
+        flown = last > first
+        up = flown and _aloft(a, legs[first], (a.t - pts[0].t).total_seconds(), first == 0)
+        down = flown and _aloft(b, legs[last], (pts[-1].t - b.t).total_seconds(), last + 1 == len(legs))
+        far = HOP_MIN_M if up == down else PART_MIN_M
+        if haversine(a.lat, a.lon, b.lat, b.lon) < far or b.t < since:
             continue
         # With the phone off all the way, only being right at both airports says it was a flight.
-        flown = last > first
-        origins, dests = near_airports(a.lat, a.lon, flown), near_airports(b.lat, b.lon, flown)
-        if not origins or not dests or origins[0] == dests[0]:
+        origins = [] if up else near_airports(a.lat, a.lon, flown)
+        dests = [] if down else near_airports(b.lat, b.lon, flown)
+        if not (origins or up) or not (dests or down) or (origins and dests and origins[0] == dests[0]):
             continue
         hops.append(Hop(a, b, pts[first + 1:last + 1], origins, dests))
     return hops
+
+
+def _aloft(p, leg, left, edge):
+    """Is p, where the fast part of the points begins or ends, still in the air? Only near the
+    very start or end of the points (`left` seconds from it), as you'd otherwise be on the ground
+    there: `edge` says it's the first or last point, and `leg` is the leg beside it."""
+    if edge and leg[2] >= AIR_SPEED and leg[1] < GAP_MIN_S:
+        return True
+    return left <= LULL_S and not near_airports(p.lat, p.lon)
 
 
 def _still_going(lull, after):
@@ -410,11 +427,14 @@ def without_air(points, hops, log=print):
     spans = []
     for h in hops:
         a, b = h.start, h.end
-        if h.air:
+        if h.air and h.origins:
             a = _taxi([a] + [p for p in reversed(timed) if p.t < a.t])
+        if h.air and h.dests:
             b = _taxi([b] + [p for p in timed if p.t > b.t])
-        spans.append((a.t, b.t))
-    kept = [p for p in points if p.t is None or not any(a < p.t < b for a, b in spans)]
+        # points that begin or end in the air: all of them up to there, or from there on
+        spans.append((a.t if h.origins else None, b.t if h.dests else None))
+    kept = [p for p in points if p.t is None
+            or not any((a is None or a < p.t) and (b is None or p.t < b) for a, b in spans)]
     log(f"  Left out of the roads: {len(points) - len(kept)} point(s) from the flight, in the air and taxiing.")
     return kept
 

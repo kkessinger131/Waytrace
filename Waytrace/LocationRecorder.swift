@@ -322,9 +322,8 @@ final class LocationRecorder: NSObject, ObservableObject {
 
     /// With "New file each day" on, the first point saved after midnight starts a new file.
     private func rollOverIfNeeded(for date: Date) {
-        guard policy.splitAtMidnight,
-              let start = sessionStart,
-              !Calendar.current.isDate(date, inSameDayAs: start) else { return }
+        guard policy.splitAtMidnight, let sessionName,
+              DailyPlan.needsNewFile(at: date, session: sessionName) else { return }
         let finished = sessionURL
         let finishedDays = DailyPlan.days(of: points)
         noteBattery(force: true)        // also saves the finished day's log

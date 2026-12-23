@@ -743,7 +743,7 @@ def _moving_visit_mode(speed, start, end, activities, near=timedelta(minutes=5))
     return "UNKNOWN_TRAVEL"              # mapped as 'other' (any road or path)
 
 
-_RECORDING_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}(?:_\d+)?\.(csv|kml)$", re.I)
+_RECORDING_NAME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})_\d{2}-\d{2}-\d{2}(?:[-_]\d+)?\.(csv|kml)$", re.I)
 RECORDING_GAP = timedelta(minutes=10)     # a longer break in a recording ends what it covers
 RECORDING_MARGIN = timedelta(seconds=60)  # Timeline's minute-stamped points either side
 
@@ -890,6 +890,25 @@ def read_points(paths, date_spec=None, max_days_without_date=31, log=print, reco
                   or ((first is None or local_date(p.t) >= first)
                       and (last is None or local_date(p.t) <= last))]
     return points, activities, visits
+
+
+BEFORE = timedelta(hours=24)              # how far back --before reads
+
+
+def points_before(paths, points, eve=(), log=print):
+    """--before: the points in these files from the BEFORE up to the first of `points`, added to `eve`
+    (what read_points found of the day before)."""
+    first = min((p.t for p in points if p.t is not None), default=None)
+    if first is None:
+        return list(eve)
+    out, have = list(eve), {p.t for p in eve}
+    for path in paths:
+        pts, acts, vis, kind = read_track_file(path)
+        pts = [p for p in _localize(pts, acts, vis) if p.t is not None and first - BEFORE <= p.t < first and p.t not in have]
+        log(f"  Before these: {os.path.basename(path)}, {len(pts)} point(s), only to see where a flight took off.")
+        out += pts
+        have |= {p.t for p in pts}
+    return out
 
 
 def load_trips(paths, date_spec=None, travel_modes=CATEGORIES, gap_minutes=10.0,

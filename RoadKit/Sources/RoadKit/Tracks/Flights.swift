@@ -24,6 +24,9 @@ public struct FlightChoice: Equatable, Hashable, Sendable {
 }
 
 /// A flight in GPS history: the last and first points on the ground, and those in the air.
+///
+/// A flight that the points only have a part of (they begin or end in the air) has no origins or
+/// no dests, and its start or end is in the air then.
 struct Hop {
     let start: TrackPoint, end: TrackPoint
     let air: [TrackPoint]
@@ -89,6 +92,8 @@ enum Flights {
     static let maxAge: TimeInterval = 10 * 86400
     static let airSpeed = 75.0, keepSpeed = 30.0
     static let hopMinM = 80_000.0, gapMinS = 20.0 * 60, lullS = 10.0 * 60
+    /// Part of a flight, where the points begin or end in the air, is at least this long.
+    static let partMinM = 20_000.0
     static let airportM = 8_000.0, airportFarM = 40_000.0
     static let timeSlop: TimeInterval = 5 * 60
     static let looseS = 3.0 * 3600
@@ -192,8 +197,9 @@ enum Flights {
     }
 
     /// find_hops: the flights in these points, each from the last point on the ground at one
-    /// airport to the first at another. `eve` is the day before's points: a flight that took
-    /// off then counts if it landed among `points`.
+    /// airport to the first at another. `eve` is the points from before these: a flight that took
+    /// off then counts if it landed among `points`. Points that begin or end in the air (a
+    /// recording cut at midnight) give the part of the flight they have.
     static func findHops(_ points: [TrackPoint], eve: [TrackPoint] = []) -> [Hop] {
         let pts = Tracks.stableSorted((eve + points).filter { $0.t != nil }) { $0.t! < $1.t! }
         guard pts.count >= 2, let since = points.compactMap(\.t).min() else { return [] }
@@ -224,11 +230,21 @@ enum Flights {
             i = last + 1
             done = i
             let a = pts[first], b = pts[last + 1]
-            if Tracks.haversine(a.lat, a.lon, b.lat, b.lon) < hopMinM || b.t! < since { continue }
-            // With the phone off all the way, only being right at both airports says it was a flight.
+            // Still in the air where the points begin or end? Only near the very start or end of
+            // them (`left` seconds from it), as you'd otherwise be on the ground there.
+            func aloft(_ p: TrackPoint, _ leg: Int, _ left: Double, _ edge: Bool) -> Bool {
+                if edge && legs[leg].v >= airSpeed && legs[leg].s < gapMinS { return true }
+                return left <= lullS && nearAirports(p.lat, p.lon).isEmpty
+            }
             let flown = last > first
-            let origins = nearAirports(a.lat, a.lon, far: flown), dests = nearAirports(b.lat, b.lon, far: flown)
-            guard let o = origins.first, let d = dests.first, o != d else { continue }
+            let up = flown && aloft(a, first, a.t!.seconds(since: pts[0].t!), first == 0)
+            let down = flown && aloft(b, last, pts[pts.count - 1].t!.seconds(since: b.t!), last + 1 == legs.count)
+            let far = up == down ? hopMinM : partMinM
+            if Tracks.haversine(a.lat, a.lon, b.lat, b.lon) < far || b.t! < since { continue }
+            // With the phone off all the way, only being right at both airports says it was a flight.
+            let origins = up ? [] : nearAirports(a.lat, a.lon, far: flown), dests = down ? [] : nearAirports(b.lat, b.lon, far: flown)
+            guard up || !origins.isEmpty, down || !dests.isEmpty else { continue }
+            if let o = origins.first, let d = dests.first, o == d { continue }
             hops.append(Hop(start: a, end: b, air: Array(pts[(first + 1)..<(last + 1)]), origins: origins, dests: dests))
         }
         return hops
@@ -240,14 +256,15 @@ enum Flights {
         guard hops.contains(where: { !$0.air.isEmpty }) else { return points }
         let timed = points.filter { $0.t != nil }.enumerated()
             .sorted { ($0.element.t!, $0.offset) < ($1.element.t!, $1.offset) }.map(\.element)
-        let spans = hops.map { h -> (Stamp, Stamp) in
+        // Points that begin or end in the air: all of them up to there, or from there on (nil).
+        let spans = hops.map { h -> (Stamp?, Stamp?) in
             if h.air.isEmpty { return (h.start.t!, h.end.t!) }
-            return (taxi([h.start] + timed.reversed().filter { $0.t! < h.start.t! }).t!,
-                    taxi([h.end] + timed.filter { $0.t! > h.end.t! }).t!)
+            return (h.origins.isEmpty ? nil : taxi([h.start] + timed.reversed().filter { $0.t! < h.start.t! }).t!,
+                    h.dests.isEmpty ? nil : taxi([h.end] + timed.filter { $0.t! > h.end.t! }).t!)
         }
         let kept = points.filter { p in
             guard let t = p.t else { return true }
-            return !spans.contains { $0.0 < t && t < $0.1 }
+            return !spans.contains { a, b in (a.map { $0 < t } ?? true) && (b.map { t < $0 } ?? true) }
         }
         log("  Left out of the roads: \(points.count - kept.count) point(s) from the flight, in the air and taxiing.")
         return kept
@@ -475,6 +492,18 @@ extension RoadToKML {
         var saved: [String] = []
         for h in hops {
             let a = h.start.t!.localTime, b = h.end.t!.localTime
+            if h.dests.isEmpty {
+                let from = h.origins.first.map { "from \($0.iata)" } ?? "already in the air"
+                log("\n  Flight: \(from) at \(a.format("yyyy-MM-dd HH:mm")), "
+                    + "and still in the air where these points end. It's saved with the ones it landed in.")
+                continue
+            }
+            if h.origins.isEmpty {
+                log("\n  Flight: to \(h.dests[0].iata), landed by \(b.format("yyyy-MM-dd HH:mm")), but already in the air where these points begin.")
+                log("  Note: to find that flight, add the recording from before with --before, or save it by number with --flight.")
+                flightTrouble = "a flight to \(h.dests[0].iata) took off before this recording began, so save it with Flight in the Roads tab"
+                continue
+            }
             log("\n  Flight: \(h.origins[0].iata) to \(h.dests[0].iata), between \(a.format("yyyy-MM-dd HH:mm")) and \(b.format("HH:mm")).")
             if flightAwareKey.isEmpty {
                 log("  Note: \(RoadToKML.noFlightKey)")

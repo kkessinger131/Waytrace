@@ -241,7 +241,8 @@ time (see Roads below).
 
 With **Find my flights** on (Roads › GPS history, on by default), a flight you
 took that day is saved as its own KML too, beside the road map (see Roads
-below). A flight that lands after midnight is found on the day it landed.
+below). A flight that lands after midnight, or that began in the recording
+before, is saved with the recording it landed in.
 
 A run keeps going when you switch to another app: while it works, location
 updates at cell-tower accuracy (no GPS) keep Waytrace running, and the engine
@@ -466,7 +467,7 @@ Every GitHub build runs:
 - **road_to_kml.py's own tests** (`road_to_kml/test_road_to_kml.py`, offline).
 - **RoadKit's tests** (`cd RoadKit && swift test`): the port of
   test_road_to_kml.py with the same synthetic DC street grid and fakes.
-- **The cross-check**: `road_to_kml/crosscheck.py` runs 39 jobs through the
+- **The cross-check**: `road_to_kml/crosscheck.py` runs 42 jobs through the
   Python script (named roads, outlines, ramps, clips, TIGER/Line, Timeline and
   Waytrace-recording tracks, train rides, flights with stand-in FlightAware answers), and `CrossCheckTests` runs the same jobs through
   the Swift port and checks both draw the same road surface, file name and

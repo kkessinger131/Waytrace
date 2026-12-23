@@ -136,6 +136,11 @@ def flight_early(path):
     T.write_recording(path, T.flight_day("AAL731", wait=6000))
 
 
+def flight_part(first):
+    """A flight day cut in two in the air, as a recording is at midnight."""
+    return lambda path: T.write_recording(path, T.cut_flight()[0 if first else 1])
+
+
 def redeye(path):
     """A flight that leaves DFW at 23:00 (EDT) on the 29th and lands at SFO on the 30th."""
     f = next(f for f in T.FA_FLIGHTS if f["ident"] == "UAL88")
@@ -219,6 +224,9 @@ JOBS = [
     ("train_or_car", ["--track", "beside.csv", "--no-outlines"], "beside.csv"),
     ("train_timeline", ["--track", "Subway.json", "--no-outlines"], "Subway.json"),
     ("fast_walk", ["--track", "fastwalk.csv", "--no-outlines"], "fastwalk.csv"),
+    ("flight_half", ["--track", "part1.csv", "--flights", "--no-outlines"], "part1.csv"),
+    ("flight_rest", ["--track", "part2.csv", "--flights", "--no-outlines"], "part2.csv"),
+    ("flight_before", ["--track", "part2.csv", "--before", "part1.csv", "--flights", "--no-outlines"], "part2.csv;part1.csv"),
     ("flight_number", ["--flight", "aa 2177", "--date", "2026-10-30"], None),
     ("flight_legs", ["--flight", "WN528", "--date", "2026-10-29"], None),
     ("flight_leg", ["--flight", "WN528", "--date", "2026-10-29", "--to", "ORD"], None),
@@ -257,6 +265,7 @@ def recording_kmls(path):
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
           "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early,
+          "part1.csv": flight_part(True), "part2.csv": flight_part(False),
           "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,
           "fastwalk.csv": fast_walk, "redeye.json": redeye}
 

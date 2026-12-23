@@ -319,14 +319,19 @@ extension RoadToKML {
         let ground = travel.filter { $0 != "train" }
         do {
             photos = try o.photos.map { try readPhotos($0) } ?? []
-            var files: [(path: String, data: Data)] = []
-            for p in o.track! {
-                do { files.append((p, try Data(contentsOf: resolvePath(p)))) } catch {
-                    throw InputError("[Errno 2] No such file or directory: \(AliasEngine.pyRepr(p))")
+            func load(_ paths: [String]) throws -> [(path: String, data: Data)] {
+                try paths.map { p in
+                    guard let d = try? Data(contentsOf: resolvePath(p)) else {
+                        throw InputError("[Errno 2] No such file or directory: \(AliasEngine.pyRepr(p))")
+                    }
+                    return (p, d)
                 }
             }
-            var read = try Tracks.readPoints(files, dateSpec: o.date, recordings: o.recordings.map { recordingSource($0) }, eve: o.flights,
+            var read = try Tracks.readPoints(try load(o.track!), dateSpec: o.date, recordings: o.recordings.map { recordingSource($0) }, eve: o.flights,
                                              log: { [unowned self] in self.log($0) })
+            if o.flights, let before = o.before {
+                read.eve = try Tracks.pointsBefore(try load(before), read.points, eve: read.eve, log: { [unowned self] in self.log($0) })
+            }
             if o.line || o.lineOnly {
                 let lineOutput = try writeLine(o, read, photos)
                 if o.lineOnly {

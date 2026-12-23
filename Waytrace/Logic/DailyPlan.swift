@@ -148,13 +148,30 @@ struct DailyPlan: Codable, Equatable, Sendable {
     /// The points recorded on `day`, from the given recordings, in time order. Segment
     /// numbers are kept apart per recording so two recordings are never joined by a straight line.
     static func points(on day: String, from recordings: [[TrackPoint]], calendar: Calendar = .current) -> [TrackPoint] {
+        points(from: recordings) { dayString($0.time, calendar: calendar) == day }
+    }
+
+    /// The points from the 24 hours before `first`, likewise. A flight that took off in one
+    /// recording and landed in the next (cut at midnight, or by STOP) is found with them.
+    static func points(before first: Date, from recordings: [[TrackPoint]]) -> [TrackPoint] {
+        points(from: recordings) { $0.time < first && $0.time >= first.addingTimeInterval(-86400) }
+    }
+
+    /// With "Start a new file each day" on: does a point at `date` belong in a new file, and not
+    /// in the recording named `session`? Goes by the day in its name, so after flying west (when
+    /// the same midnight comes twice) a day isn't cut in two.
+    static func needsNewFile(at date: Date, session: String, calendar: Calendar = .current) -> Bool {
+        dayString(date, calendar: calendar) > session.prefix(10)
+    }
+
+    private static func points(from recordings: [[TrackPoint]], where wanted: (TrackPoint) -> Bool) -> [TrackPoint] {
         var out: [TrackPoint] = []
         var nextSegment = 0
         for rec in recordings {
-            let todays = rec.filter { dayString($0.time, calendar: calendar) == day }
-            guard !todays.isEmpty else { continue }
+            let some = rec.filter(wanted)
+            guard !some.isEmpty else { continue }
             var map: [Int: Int] = [:]
-            for var p in todays {
+            for var p in some {
                 if map[p.segment] == nil { map[p.segment] = nextSegment; nextSegment += 1 }
                 p.segment = map[p.segment]!
                 out.append(p)

@@ -1699,6 +1699,7 @@ class RecordingTests(TempDirTest):
         write_recording_kml("recs/2026-10-30_12-00-00.kml", [(0, *ll(0, 0)), (60, *ll(0, 1))])
         write_recording_kml("recs/2026-10-31_08-00-00.KML", [(0, *ll(0, 0)), (60, *ll(0, 1))])
         write_recording_kml("recs/roads_2026-10-30_12-00-00.kml", [(0, *ll(0, 0)), (60, *ll(0, 1))])
+        self.assertTrue(rt._RECORDING_NAME.match("2026-12-23_00-00-00-2.kml"), "how the app names a second one")
         files, looked = rt.recording_files(["recs"], date(2026, 10, 31), date(2026, 10, 31))
         self.assertEqual([os.path.basename(f) for f in files], ["2026-10-30_12-00-00.csv", "2026-10-31_08-00-00.KML"])
         self.assertEqual(looked, 5)
@@ -2191,6 +2192,14 @@ class TrainTests(TempDirTest):
         self.assertEqual(code, 1, "a flight still isn't mapped")
 
 
+def cut_flight(air=True, at=70):
+    """UAL512's day cut in two `at` minutes into the flight, as recordings are at midnight."""
+    f = next(f for f in FA_FLIGHTS if f["ident"] == "UAL512")
+    cut = (rf._t(f["actual_off"]) - T_DAY).total_seconds() + 60 * at
+    pts = flight_day(air=air, taxiing=True)
+    return [p for p in pts if p[0] < cut], [p for p in pts if p[0] >= cut]
+
+
 AIR_KMZ_FLIGHT = """		<Placemark>
 			<name>IAH-DCA UAL2311 20250604</name>
 			<styleUrl>#default000</styleUrl>
@@ -2266,6 +2275,52 @@ class FlightTests(TempDirTest):
         self.assertEqual(rf.find_hops(self.points(spike)), [], "one wild fix")
         self.assertEqual(rf.find_hops(self.points([(0, *ll(0, 0)), (10800, 39.9526, -75.1652)])), [],
                          "a drive to Philadelphia with the phone off")
+
+    def cut_flight(self, **how):
+        for name, pts in zip(("one.csv", "two.csv"), cut_flight(**how)):
+            write_recording(name, pts)
+
+    def test_a_flight_cut_in_two(self):
+        ends = lambda name, before=(): [([o[0] for o in h.origins], [d[0] for d in h.dests])        # noqa: E731
+                                        for h in rf.find_hops(rt.read_track_file(name)[0], before)]
+        for at in (15, 70, 95):
+            self.cut_flight(at=at)
+            self.assertEqual(ends("one.csv"), [(["DCA"], [])], at)
+            self.assertEqual(ends("two.csv"), [([], ["ORD"])], at)
+            self.assertEqual(ends("two.csv", rt.read_track_file("one.csv")[0]), [(["DCA"], ["ORD"])], at)
+        self.cut_flight(air=False)
+        self.assertEqual(ends("one.csv") + ends("two.csv"), [], "nothing says there was a flight")
+        self.assertEqual(ends("two.csv", rt.read_track_file("one.csv")[0]), [(["DCA"], ["ORD"])])
+
+    def test_before(self):
+        self.cut_flight()
+        code, out, _ = run_main(["--track", "two.csv", "--before", "one.csv", "--flights", "--no-outlines", "--travel-modes", "drive"])
+        self.assertIn("Before these: one.csv", out)
+        self.assertIn("Saved: DCA-ORD UAL512 20261030.kml", out)
+        self.assertEqual(code, 0, "the drive in one.csv isn't mapped, so only the flight is saved\n" + out)
+        self.assertIn("No trips on the ground to map; 1 flight(s) saved.", out)
+        self.fa.asked.clear()
+        out = run_main(["--track", "two.csv", "--flights", "--no-outlines", "--travel-modes", "drive"])[1]
+        self.assertIn("Flight: to ORD, landed by", out)
+        self.assertIn("add the recording from before with --before", out)
+        code, out, path = run_main(["--track", "one.csv", "--flights", "--no-outlines"])
+        self.assertIn("Flight: from DCA at", out)
+        self.assertIn("It's saved with the ones it landed in.", out)
+        self.assertEqual(self.fa.asked, [], "half a flight isn't looked up")
+        # and what's in the air, or taxiing, doesn't become a drive
+        write_recording("drive.csv", [p for p in flight_day() if p[0] < 3600])
+        same = run_main(["--track", "drive.csv", "--no-outlines"])[2]
+        self.assertLess(read_kml(path).symmetric_difference(read_kml(same)).area / read_kml(same).area, 1e-6)
+        self.assertEqual(run_main(["--road", "x", "--state", "DC", "--before", "one.csv"])[0], 2)
+        self.assertEqual(rk._batch_row_args({"before": "a.csv; b.csv"}), ["--before", "a.csv", "b.csv"])
+
+    def test_before_reads_only_a_day_back(self):
+        now = T_DAY + timedelta(days=2)
+        write_recording("old.csv", [(0, *ll(0, 0)), (3600 * 30, *ll(0, 1)), (3600 * 47, *ll(0, 2)), (3600 * 49, *ll(0, 3))])
+        points = [rt.TrackPoint(now, *ll(0, 0), None, None, "x")]
+        got = rt.points_before(["old.csv"], points, log=lambda s: None)
+        self.assertEqual([(p.t - T_DAY).total_seconds() / 3600 for p in got], [30, 47])
+        self.assertEqual(len(rt.points_before(["old.csv"], points, got, log=lambda s: None)), 2, "none twice")
 
     def test_two_flights_with_a_connection(self):
         one = flight_day()

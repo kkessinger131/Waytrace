@@ -272,6 +272,24 @@ final class RoadJobs: ObservableObject {
         return url
     }
 
+    /// The points of the 24 hours before a recording's first one, from every recording, for
+    /// --before: a flight cut in two at midnight took off in the one before. nil if there are none.
+    func beforeInput(_ name: String, first: Date) -> URL? {
+        // Newest first, back to the last one that began before then (it may have run into it).
+        // Names are in the time zone of where they began, so allow a day either way.
+        var near: [[TrackPoint]] = []
+        for s in TrackStore.shared.sessions() {
+            guard let start = s.startDate, start < first.addingTimeInterval(86400) else { continue }
+            near.append(TrackStore.shared.loadPoints(from: s.url))
+            if start < first.addingTimeInterval(-2 * 86400) { break }
+        }
+        let points = DailyPlan.points(before: first, from: near)
+        let url = inputsDirectory.appendingPathComponent("\(name)_before_Records.json")
+        guard !points.isEmpty, let data = try? Exporter.records([ExportTrack(name: name, points: points)]),
+              (try? data.write(to: url, options: .atomic)) != nil else { return nil }
+        return url
+    }
+
     /// Writes the photo lists (Inputs/photos_<dates>.csv) that argv or batch rows name, from
     /// the photo library, just before a run. Without access to the photos the lists are left
     /// empty, and the note to show is returned.

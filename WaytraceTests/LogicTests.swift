@@ -319,6 +319,28 @@ final class DailyPlanTests: XCTestCase {
                           "roads_2026-11-07.kml")
     }
 
+    func testPointsBeforeARecording() {
+        func d(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
+        let evening = [pt(at: d("2026-12-22T05:59:00Z"), 41.9, -87.9), pt(at: d("2026-12-23T04:20:00Z"), 41.98, -87.9)]
+        let flight = [pt(at: d("2026-12-23T06:00:10Z"), 42, -100), pt(at: d("2026-12-23T08:30:00Z"), 38.7, -121.6)]
+        let got = DailyPlan.points(before: flight[0].time, from: [flight, evening])
+        XCTAssertEqual(got.map(\.latitude), [41.98], "the evening before, not the night before that, nor the recording itself")
+    }
+
+    func testOneFileADayAcrossTimeZones() {
+        func d(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
+        func zone(_ id: String) -> Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: id)!; return c }
+        let chicago = zone("America/Chicago"), pacific = zone("America/Los_Angeles")
+        XCTAssertFalse(DailyPlan.needsNewFile(at: d("2026-12-23T05:59:00Z"), session: "2026-12-22_14-01-42", calendar: chicago))
+        XCTAssertTrue(DailyPlan.needsNewFile(at: d("2026-12-23T06:00:00Z"), session: "2026-12-22_14-01-42", calendar: chicago))
+        // Landed in California before and after the same midnight there: no second cut
+        XCTAssertFalse(DailyPlan.needsNewFile(at: d("2026-12-23T07:30:00Z"), session: "2026-12-23_00-00-00", calendar: pacific))
+        XCTAssertFalse(DailyPlan.needsNewFile(at: d("2026-12-23T08:30:00Z"), session: "2026-12-23_00-00-00", calendar: pacific))
+        XCTAssertTrue(DailyPlan.needsNewFile(at: d("2026-12-24T08:00:00Z"), session: "2026-12-23_00-00-00", calendar: pacific))
+        // Flying east, midnight comes early
+        XCTAssertTrue(DailyPlan.needsNewFile(at: d("2026-12-24T06:00:00Z"), session: "2026-12-23_00-00-00-2", calendar: chicago))
+    }
+
     func testPointsOfOneDayFromSeveralRecordings() {
         func d(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
         let morning = [pt(at: d("2026-10-30T13:00:00Z"), 38.9, -77.0),                // 09:00 in New York

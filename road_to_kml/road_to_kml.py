@@ -2308,6 +2308,10 @@ def build_parser():
                              "the backup's Recordings folder) or recording files (.csv, or a recording's "
                              ".kml). The ones that overlap the dates are read, and where a recording "
                              "covers the time, its points are used instead of the other files'.")
+    parser.add_argument("--before", nargs="+", default=None, metavar="FILE",
+                        help="With --track --flights: GPS files from just before these (up to 24 hours), such "
+                             "as the recording that ended at midnight. They're read only to see where a "
+                             "flight took off from, and aren't mapped.")
     parser.add_argument("--line", action="store_true",
                         help="With --track: also save every point (and photo) as a line KML, like "
                              "a Waytrace recording's: <output>_line.kml")
@@ -2393,8 +2397,8 @@ def main(argv=None):
 # ---------------------------------------------------------------------------
 
 def run_road(args, parser):
-    if args.photos or args.recordings or args.line or args.line_only:
-        parser.error("--photos, --recordings, --line and --line-only go with --track")
+    if args.photos or args.recordings or args.before or args.line or args.line_only:
+        parser.error("--photos, --recordings, --before, --line and --line-only go with --track")
     road_name = args.road.strip()
     city      = args.city.strip()
     county    = args.county.strip()
@@ -2892,6 +2896,14 @@ def _find_flights(hops):
     saved = []
     for h in hops:
         a, b = road_tracks.local_time(h.start.t), road_tracks.local_time(h.end.t)
+        if not h.dests:
+            print(f"\n  Flight: {'from ' + h.origins[0][0] if h.origins else 'already in the air'} at {a:%Y-%m-%d %H:%M}, "
+                  "and still in the air where these points end. It's saved with the ones it landed in.")
+            continue
+        if not h.origins:
+            print(f"\n  Flight: to {h.dests[0][0]}, landed by {b:%Y-%m-%d %H:%M}, but already in the air where these points begin.")
+            print("  Note: to find that flight, add the recording from before with --before, or save it by number with --flight.")
+            continue
         print(f"\n  Flight: {h.origins[0][0]} to {h.dests[0][0]}, between {a:%Y-%m-%d %H:%M} and {b:%H:%M}.")
         if not key:
             print(f"  Note: {NO_KEY}")
@@ -2951,6 +2963,8 @@ def run_tracks(args, parser):
         photos = road_tracks.read_photos(args.photos) if args.photos else []
         eve = [] if args.flights else None
         points, activities, visits = road_tracks.read_points(args.track, args.date, recordings=args.recordings, eve=eve)
+        if args.flights and args.before:
+            eve = road_tracks.points_before(args.before, points, eve)
         line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
         hops = road_flights.find_hops(points, eve or [])
         flights = _find_flights(hops) if args.flights else []
@@ -3129,7 +3143,7 @@ BATCH_VALUE_COLUMNS = {
     "source": "--source", "output": "--output", "notes": "--notes", "lanes": "--lanes",
     "leftwidth": "--leftwidth", "rightwidth": "--rightwidth", "from": "--from", "to": "--to",
     "track": "--track", "date": "--date", "travel_modes": "--travel-modes", "photos": "--photos",
-    "recordings": "--recordings", "flight": "--flight",
+    "recordings": "--recordings", "before": "--before", "flight": "--flight",
 }
 BATCH_FLAG_COLUMNS = {   # column -> (flag when true, flag when false)
     "strip_inner": ("--strip-inner", None), "wait": ("--wait", None),
@@ -3167,7 +3181,7 @@ def _batch_row_args(row: dict) -> list[str]:
             flag = BATCH_VALUE_COLUMNS[col]
             if col == "source":
                 tokens += [flag] + value.split(None, 1)
-            elif col in ("track", "photos", "recordings"):
+            elif col in ("track", "photos", "recordings", "before"):
                 tokens += [flag] + [v.strip() for v in value.split(";") if v.strip()]
             else:
                 tokens += [flag, value]

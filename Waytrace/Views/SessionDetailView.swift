@@ -28,7 +28,12 @@ struct SessionDetailView: View {
             form.shape.output = ""
             form.recordings = false     // just this recording, not every other one
             form.pickSomeTrips()
-            let (argv, _) = form.build()
+            var argv = form.build().0
+            // A flight that took off in the recording before (cut at midnight) landed in this one.
+            if form.flights, let first = TrackStore.shared.loadPoints(from: session.url).first?.time,
+               let before = roads.beforeInput(session.name, first: first) {
+                argv += ["--before", roads.argPath(before)]
+            }
             let label = "Roads traveled: " + (session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
             if roads.run(argv, label: label) != nil {
                 roadsMessage = nil

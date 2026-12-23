@@ -230,7 +230,7 @@ extension Tracks {
     /// by `last`, and the next one started on or after `first`. Others are always kept.
     /// _RECORDING_NAME: named for the local time it started, 2026-10-30_09-12-44.csv (or .kml).
     static func isRecordingName(_ base: String) -> Bool {
-        guard let m = base.range(of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_\d+)?\.(csv|kml)$"#,
+        guard let m = base.range(of: #"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}([-_]\d+)?\.(csv|kml)$"#,
                                  options: [.regularExpression, .caseInsensitive]) else { return false }
         return m.lowerBound == base.startIndex
     }
@@ -276,6 +276,25 @@ extension Tracks {
             }
         }
         return spans.map { ($0.0.adding(seconds: -recordingMargin), $0.1.adding(seconds: recordingMargin)) }
+    }
+
+    /// points_before (--before): the points in these files from the 24 hours up to the first of
+    /// `points`, added to `eve` (what readPoints found of the day before).
+    static func pointsBefore(_ files: [(path: String, data: Data)], _ points: [TrackPoint], eve: [TrackPoint],
+                             log: (String) -> Void) throws -> [TrackPoint] {
+        guard let first = points.compactMap(\.t).min() else { return eve }
+        var out = eve, have = Set(eve.compactMap { $0.t?.date })
+        for f in files {
+            let (r, _) = try readTrackFile(f.data, path: f.path)
+            let pts = localize(r.points, r.activities, r.visits).filter { p in
+                guard let t = p.t else { return false }
+                return t < first && first.seconds(since: t) <= 24 * 3600 && !have.contains(t.date)
+            }
+            log("  Before these: \((f.path as NSString).lastPathComponent), \(pts.count) point(s), only to see where a flight took off.")
+            out += pts
+            have.formUnion(pts.map { $0.t!.date })
+        }
+        return out
     }
 
     /// read_points: read files and keep the dates asked for (points in file order). With

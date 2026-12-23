@@ -74,12 +74,6 @@ final class DailyRoads: ObservableObject {
         return store.loadPoints(from: url).filter { DailyPlan.dayString($0.time) == day }
     }
 
-    /// Every recording's points from the day before `day`.
-    private func pointsTheDayBefore(_ day: String) -> [TrackPoint] {
-        let noon = Self.date(day), before = DailyPlan.dayString(Calendar.current.date(byAdding: .day, value: -1, to: noon) ?? noon)
-        return DailyPlan.points(on: before, from: recordings(on: before).map { points(of: $0, on: before) })
-    }
-
     /// The recordings with points on `day` (those that started that day or up to two days
     /// before, in case one ran past midnight).
     private func recordings(on day: String) -> [String] {
@@ -125,16 +119,13 @@ final class DailyRoads: ObservableObject {
             return
         }
         var form = RoadFormStore.shared.track
-        // A flight that landed after midnight took off the day before: --flights reads that
-        // day's points too, and --date keeps them off this map.
-        let eve = form.flights ? pointsTheDayBefore(day) : []
         let name = outputName(for: entry, recording: recording)
         plan.setOutput(name, for: entry.id)
         save()
         let stem = (name as NSString).deletingPathExtension
         let input = jobs.inputsDirectory.appendingPathComponent("daily_\(stem)_Records.json")
         do {
-            try Exporter.records([ExportTrack(name: stem, points: eve + dayPoints)]).write(to: input, options: .atomic)
+            try Exporter.records([ExportTrack(name: stem, points: dayPoints)]).write(to: input, options: .atomic)
         } catch {
             note("\(name): couldn't prepare the recording's points (\(error.localizedDescription)).")
             plan.finished(entry.id)
@@ -148,19 +139,23 @@ final class DailyRoads: ObservableObject {
         form.line = false        // the recording's own KML is already its line
         form.recordings = false  // the recording is the file being mapped
         form.pickSomeTrips()
-        let (argv, problems) = form.build()
+        let (built, problems) = form.build()
         guard problems.isEmpty else {
             note("\(name): the GPS history settings in the Roads tab have a problem: \(problems[0].message)")
             plan.finished(entry.id)
             save()
             return
         }
+        // A flight that landed after midnight took off in the recording before.
+        let before = form.flights ? jobs.beforeInput("daily_\(stem)", first: dayPoints[0].time) : nil
+        let argv = built + (before.map { ["--before", jobs.argPath($0)] } ?? [])
         let label = "Daily roads: " + dayPoints[0].time.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
         runningID = entry.id
         Task {
             // Photos taken that day add points to the trips they were taken on (--photos).
             _ = await jobs.preparePhotoLists(argv: argv, ask: false)
             let started = jobs.run(argv, label: label, automatic: true) { job in
+                if let before { try? FileManager.default.removeItem(at: before) }
                 DailyRoads.shared.finished(entry, recording: recording, name: name, job: job, input: input)
             }
             if started == nil { DailyRoads.shared.runningID = nil }
