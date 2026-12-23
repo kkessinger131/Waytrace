@@ -5,6 +5,7 @@ import Charts
 struct SessionDetailView: View {
     let session: TrackSession
     @EnvironmentObject private var recorder: LocationRecorder
+    @Namespace private var mapScope
     @State private var points: [TrackPoint] = []
     @State private var loaded = false
     @State private var log = RecordingLog()
@@ -60,7 +61,7 @@ struct SessionDetailView: View {
         List {
             if loaded && !shown.isEmpty {
                 Section {
-                    Map(initialPosition: .automatic) {
+                    Map(initialPosition: .automatic, scope: mapScope) {
                         ForEach(TrackLine.lines(from: shown)) { line in
                             MapPolyline(coordinates: line.coordinates)
                                 .stroke(.red, lineWidth: 4)
@@ -74,7 +75,9 @@ struct SessionDetailView: View {
                                 .tint(.red)
                         }
                     }
-                    .mapControls { MapCompass(); MapScaleView() }
+                    .mapControls { MapScaleView() }
+                    .overlay(alignment: .bottomTrailing) { MapButtons(scope: mapScope) }
+                    .mapScope(mapScope)
                     .frame(height: 320)
                     .listRowInsets(EdgeInsets())
                 }

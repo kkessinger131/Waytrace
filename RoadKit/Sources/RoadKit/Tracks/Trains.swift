@@ -37,6 +37,8 @@ enum Trains {
     static let walkSpeed = 2.2          // m/s: faster than this over legM isn't walking...
     static let runSpeed = 6.0           // ...or running, when that's what the phone said
     static let legM = 200.0
+    static let bikeSpeed = 13.0, bikeM = 400.0  // faster than this (29 mph) for this far isn't cycling
+    static let briefS = 60.0            // a guess for less than this, amid another one, is a wrong one
     static let walkM = 150.0            // walking this far ends a ride
     static let waitS = 20.0 * 60        // so does waiting this long
     static let waitM = 60.0             // within this is waiting
@@ -177,42 +179,129 @@ enum Trains {
         return rides
     }
 
-    /// The points with the phone's "walking" taken back where it was too fast for that: driving
-    /// if it was fast enough, else unknown. The points at its ends count for both.
+    /// The points with the phone's guesses taken back where they can't be right, as a wrong one
+    /// would cut a trip in two and leave out the way across the cut:
+    ///   * "cycling" too fast for a bike was driving;
+    ///   * "walking" too fast for that was whatever came before or after it, or else driving if
+    ///     it was fast enough, else unknown. The points where you got on and off count for both;
+    ///   * a guess that lasts only a moment, with the same thing before and after it, was that too.
     static func notOnFoot(_ points: [TrackPoint]) -> [TrackPoint] {
         var out: [TrackPoint] = []
         var changed = false
         var done = Set<String>()
         for pts in segments(points) {
             done.insert(pts[0].seg)
-            let fast = tooFast(pts)
-            let wrong = fast.indices.map { i in
-                fast[i] && foot(pts[i]) && foot(pts[i + 1]) && !((pts[i].mode ?? "").isEmpty && (pts[i + 1].mode ?? "").isEmpty)
-            }
-            var i = 0
-            while i < pts.count {
-                if i == wrong.count || !wrong[i] {
-                    out.append(pts[i])
-                    i += 1
-                    continue
+            var new = pts
+            for fix in [tooFastToCycle, tooFastOnFoot, brief] {
+                if let fixed = fix(new) {
+                    new = fixed
+                    changed = true
                 }
-                var j = i
-                while j < wrong.count && wrong[j] { j += 1 }
-                let a = pts[i], b = pts[j]                               // the stretch is pts[i...j]
-                let near = [i > 0 ? pts[i - 1] : a, j + 1 < pts.count ? pts[j + 1] : b].filter { !foot($0) }.map(\.mode)
-                let speed = Tracks.length(Array(pts[i...j])) / max(1, seconds(a, b))
-                let mode = near.first ?? (speed >= 8 ? "IN_VEHICLE" : "UNKNOWN_TRAVEL")
-                out.append(a)
-                for var p in pts[i...j] {
-                    p.mode = mode
-                    p.act = nil
-                    out.append(p)
-                }
-                changed = true
-                i = j                                                    // pts[j] is on foot again, next round
             }
+            out += new
         }
         return changed ? out + points.filter { !done.contains($0.seg) } : points
+    }
+
+    /// A stretch with no walking in it that was mostly too fast for a bike was driving
+    /// throughout; otherwise only the parts that were. Nil if there's nothing to change.
+    private static func tooFastToCycle(_ pts: [TrackPoint]) -> [TrackPoint]? {
+        let step = zip(pts, pts.dropFirst()).map { Tracks.dist($0, $1) }
+        let fast = step.indices.map { step[$0] > bikeSpeed * seconds(pts[$0], pts[$0 + 1]) }
+        let bike = pts.map { TrackRules.category($0.mode) == "bike" }
+        var out = pts
+        var changed = false
+        var i = 0
+        while i < pts.count {
+            if foot(pts[i]) || away(pts[i]) { i += 1; continue }
+            var j = i                                                    // the stretch is pts[i...j]
+            while j + 1 < pts.count && !(foot(pts[j + 1]) || away(pts[j + 1])) { j += 1 }
+            defer { i = j + 1 }
+            if !bike[i...j].contains(true) { continue }
+            let first = max(i - 1, 0), end = min(j + 1, pts.count - 1)   // with the legs into it and out of it
+            var quick: [(Int, Int)] = [], far = 0.0
+            var k = first
+            while k < end {
+                var n = k
+                while n < end && fast[n] { n += 1 }
+                let m = step[k..<n].reduce(0, +)
+                if m >= bikeM {
+                    quick.append((k, n))                                 // pts[k...n]
+                    far += m
+                }
+                k = n + 1
+            }
+            if !quick.isEmpty && 2 * far >= step[first..<end].reduce(0, +) { quick = [(i, j)] }
+            for (k, n) in quick {
+                for q in stride(from: max(i, k), through: min(j, n), by: 1) where bike[q] {
+                    out[q].mode = "IN_VEHICLE"
+                    changed = true
+                }
+            }
+        }
+        return changed ? out : nil
+    }
+
+    /// Nil if there's nothing to change.
+    private static func tooFastOnFoot(_ pts: [TrackPoint]) -> [TrackPoint]? {
+        let fast = tooFast(pts)
+        let wrong = fast.indices.map { i -> Bool in
+            let a = pts[i], b = pts[i + 1]
+            return fast[i] && (foot(a) || foot(b)) && !((a.mode ?? "").isEmpty && (b.mode ?? "").isEmpty) && !(away(a) || away(b))
+        }
+        if !wrong.contains(true) { return nil }
+        var out: [TrackPoint] = []
+        var i = 0
+        while i < pts.count {
+            if i == wrong.count || !wrong[i] {
+                out.append(pts[i])
+                i += 1
+                continue
+            }
+            var j = i
+            while j < wrong.count && wrong[j] { j += 1 }
+            let a = pts[i], b = pts[j]                                   // the stretch is pts[i...j]
+            let near = (Array(pts[i...j]) + [i > 0 ? pts[i - 1] : a, j + 1 < pts.count ? pts[j + 1] : b])
+                .filter { !foot($0) && !away($0) }.map(\.mode)
+            let speed = Tracks.length(Array(pts[i...j])) / max(1, seconds(a, b))
+            let mode = near.first ?? (speed >= 8 ? "IN_VEHICLE" : "UNKNOWN_TRAVEL")
+            if foot(a) { out.append(a) }
+            for var p in foot(b) ? pts[i...j] : pts[i..<j] {
+                if foot(p) {
+                    p.mode = mode
+                    p.act = nil
+                }
+                out.append(p)
+            }
+            i = j                                                        // pts[j] is on foot again, next round
+        }
+        return out
+    }
+
+    /// Nil if there's nothing to change.
+    private static func brief(_ pts: [TrackPoint]) -> [TrackPoint]? {
+        let kind = pts.map { upper($0) == "STILL" ? nil : TrackRules.category($0.mode) }
+        let known = kind.indices.filter { ["drive", "bike", "walk", "other"].contains(kind[$0] ?? "") }
+        var out = pts
+        var changed = false
+        var k = 0
+        while k < known.count {
+            let before = known[k]
+            var n = k + 1
+            while n < known.count && kind[known[n]] != kind[before] { n += 1 }
+            k += 1
+            if n == k || n == known.count { continue }                   // the same again at once, or never
+            let inside = Array(pts[before...known[n]])
+            if inside.last!.t!.seconds(since: inside[0].t!) > briefS || inside.contains(where: away)
+                || (kind[before] == "walk" && tooFast(inside).contains(true)) { continue }
+            for q in (before + 1)..<known[n] where kind[q] != nil {
+                out[q].mode = pts[before].mode
+                out[q].act = nil
+                changed = true
+            }
+            k = n
+        }
+        return changed ? out : nil
     }
 
     /// Map cells to look for stations in, around where a ride starts or ends.

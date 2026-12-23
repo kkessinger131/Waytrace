@@ -40,6 +40,7 @@ struct SurfaceMap: View {
     @Binding var position: MapCameraPosition
     @AppStorage("roads.satellite") private var satellite = false
     @State private var selected: Int?
+    @Namespace private var mapScope
 
     private struct PinRef: Identifiable { let id: Int; let pin: MapSurface.Pin }
 
@@ -48,7 +49,7 @@ struct SurfaceMap: View {
     }
 
     var body: some View {
-        Map(position: $position, selection: $selected) {
+        Map(position: $position, selection: $selected, scope: mapScope) {
             ForEach(shapes) { s in
                 ForEach(s.polygons.indices, id: \.self) { k in
                     MapPolygon(s.polygons[k])
@@ -69,11 +70,7 @@ struct SurfaceMap: View {
             UserAnnotation()
         }
         .mapStyle(satellite ? .imagery : .standard(elevation: .flat, emphasis: .muted))
-        .mapControls {
-            MapCompass()
-            MapScaleView()
-            MapUserLocationButton()
-        }
+        .mapControls { MapScaleView() }
         .overlay(alignment: .topLeading) {
             Picker("Map", selection: $satellite) {
                 Text("Streets").tag(false)
@@ -83,19 +80,23 @@ struct SurfaceMap: View {
             .frame(width: 180)
             .padding(8)
         }
-        .overlay(alignment: .bottom) {
-            if let id = selected, let p = pins.first(where: { $0.id == id }) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(p.pin.title).font(.subheadline.weight(.semibold))
-                    Text(p.pin.detail).font(.caption)
+        .overlay(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: 0) {
+                MapButtons(scope: mapScope, position: $position)
+                if let id = selected, let p = pins.first(where: { $0.id == id }) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(p.pin.title).font(.subheadline.weight(.semibold))
+                        Text(p.pin.detail).font(.caption)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(8)
+                    .onTapGesture { selected = nil }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                .padding(8)
-                .onTapGesture { selected = nil }
             }
         }
+        .mapScope(mapScope)
     }
 }
 
@@ -144,17 +145,16 @@ struct RunView: View {
             .navigationTitle(job.label)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if job.status == .running {
-                        Button("Cancel run", role: .destructive) { jobs.cancel() }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItemGroup(placement: .bottomBar) {
                     Button {
                         UIPasteboard.general.string = job.lines.map(\.text).joined(separator: "\n")
                     } label: {
-                        Label("Copy log", systemImage: "doc.on.doc")
+                        Label("Copy log", systemImage: "doc.on.doc").labelStyle(.titleAndIcon)
+                    }
+                    Spacer()
+                    if job.status == .running {
+                        Button("Cancel run", role: .destructive) { jobs.cancel() }
                     }
                 }
             }
@@ -301,7 +301,7 @@ struct OutputFilesView: View {
             .navigationTitle("Output files")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
                         Button("Show all") { Task { for f in jobs.files { await show(f) }; fit() } }
@@ -425,7 +425,7 @@ struct AliasSheet: View {
             }
             .navigationTitle("Aliases for “\(road)”")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Close") { dismiss() } } }
         }
     }
 }
@@ -437,6 +437,7 @@ struct PointPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var position: MapCameraPosition
     @State private var chosen: CLLocationCoordinate2D?
+    @Namespace private var mapScope
     @AppStorage("roads.satellite") private var satellite = false
 
     init(title: String, text: Binding<String>) {
@@ -457,36 +458,38 @@ struct PointPicker: View {
     var body: some View {
         NavigationStack {
             MapReader { proxy in
-                Map(position: $position) {
+                Map(position: $position, scope: mapScope) {
                     if let chosen { Marker(title, coordinate: chosen).tint(Color.roadMarking) }
                     UserAnnotation()
                 }
                 .mapStyle(satellite ? .imagery : .standard(elevation: .flat))
-                .mapControls { MapUserLocationButton(); MapCompass(); MapScaleView() }
+                .mapControls { MapScaleView() }
                 .onTapGesture { pt in
                     if let c = proxy.convert(pt, from: .local) { chosen = c }
                 }
             }
+            .overlay(alignment: .bottomTrailing) { MapButtons(scope: mapScope, position: $position) }
+            .mapScope(mapScope)
             .safeAreaInset(edge: .bottom) {
-                Text(chosen.map { String(format: "%.6f, %.6f", $0.latitude, $0.longitude) } ?? "Tap the map to set the point.")
-                    .font(.callout.monospaced())
-                    .frame(maxWidth: .infinity)
-                    .padding()
-                    .background(.bar)
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Use point") {
+                VStack(spacing: 12) {
+                    Text(chosen.map { String(format: "%.6f, %.6f", $0.latitude, $0.longitude) } ?? "Tap the map to set the point.")
+                        .font(.callout.monospaced())
+                    FinishButton("Use point") {
                         if let c = chosen { text = String(format: "%.6f,%.6f", c.latitude, c.longitude) }
                         dismiss()
                     }
                     .disabled(chosen == nil)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                .padding()
+                .background(.bar)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .topBarLeading) {
                     Button { satellite.toggle() } label: { Image(systemName: satellite ? "map" : "globe.americas") }
+                        .accessibilityLabel(satellite ? "Streets" : "Satellite")
                 }
             }
         }
@@ -561,17 +564,17 @@ struct RoadSettingsView: View {
             }
             .navigationTitle("Road to KML settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        guard RoadJobs.validOverpassURL(draft) else { invalid = true; return }
-                        jobs.overpassURL = draft.trimmingCharacters(in: .whitespaces)
-                        guard FlightKey.save(key) else { keyProblem = true; return }
-                        jobs.hasFlightKey = !FlightKey.load().isEmpty
-                        dismiss()
-                    }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .safeAreaInset(edge: .bottom) {
+                FinishButton("Save") {
+                    guard RoadJobs.validOverpassURL(draft) else { invalid = true; return }
+                    jobs.overpassURL = draft.trimmingCharacters(in: .whitespaces)
+                    guard FlightKey.save(key) else { keyProblem = true; return }
+                    jobs.hasFlightKey = !FlightKey.load().isEmpty
+                    dismiss()
                 }
+                .padding()
+                .background(.bar)
             }
             .onAppear {
                 draft = jobs.overpassURL

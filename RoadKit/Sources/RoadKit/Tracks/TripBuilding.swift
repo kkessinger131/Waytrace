@@ -408,6 +408,9 @@ extension Tracks {
         dropVisits(assignModes(points, activities), visits, activities: activities, log: log)
     }
 
+    /// Going from one way of traveling to another within this many seconds, the trips join up.
+    static let changeS = 90.0
+
     /// split_trips: split points that have their travel modes (travelPoints) into trips.
     static func splitTrips(_ points: [TrackPoint], travelModes: [String] = TrackRules.categories, gapMinutes: Double = 10) -> [Trip] {
         let wanted = Set(travelModes)
@@ -439,7 +442,7 @@ extension Tracks {
                     cur = []; cat = nil; prev = nil
                     continue
                 }
-                var split = false
+                var split = false, joined = false
                 if let prev {
                     let d = dist(prev, p)
                     if let t = p.t, let pt = prev.t {
@@ -449,12 +452,19 @@ extension Tracks {
                     } else if d > 5000 {
                         split = true
                     }
-                    if let pc, let cat, pc != cat { split = true }
+                    if let pc, let cat, pc != cat {
+                        if !split && pc != "train" && cat != "train" && d > 0, let t = p.t, let pt = prev.t,
+                           t.seconds(since: pt) <= changeS { joined = true }
+                        split = true
+                    }
                     if pc != cat && (pc == "train" || cat == "train") { split = true }
                 }
+                // the way from one to the other: by car or bike, not on foot
+                if joined && cat != "walk" { cur.append(p) }
                 if split {
                     flush()
-                    cur = []; cat = nil
+                    cur = joined && cat == "walk" ? [prev!] : []
+                    cat = nil
                 }
                 cur.append(p)
                 if pc != nil && cat == nil { cat = pc }

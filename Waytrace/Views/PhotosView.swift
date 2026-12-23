@@ -57,7 +57,7 @@ struct PhotosView: View {
             .navigationTitle("Photos")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Task { await load(force: true) }
                     } label: {
@@ -178,6 +178,14 @@ private struct PhotoMapView: UIViewRepresentable {
         let map = MKMapView()
         map.delegate = context.coordinator
         map.pointOfInterestFilter = .excludingAll
+        // The compass would be at the top right (see ScreenButtons.swift).
+        map.showsCompass = false
+        let compass = MKCompassButton(mapView: map)
+        compass.compassVisibility = .adaptive
+        compass.translatesAutoresizingMaskIntoConstraints = false
+        map.addSubview(compass)
+        NSLayoutConstraint.activate([compass.trailingAnchor.constraint(equalTo: map.trailingAnchor, constant: -10),
+                                     compass.bottomAnchor.constraint(equalTo: map.bottomAnchor, constant: -10)])
         map.register(PhotoPinView.self, forAnnotationViewWithReuseIdentifier: MKMapViewDefaultAnnotationViewReuseIdentifier)
         map.register(MKMarkerAnnotationView.self, forAnnotationViewWithReuseIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier)
         return map

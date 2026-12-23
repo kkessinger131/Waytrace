@@ -11,23 +11,22 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var showExportAll = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
+    @Namespace private var mapScope
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Map(position: $camera) {
+                    Map(position: $camera, scope: mapScope) {
                         UserAnnotation()
                         ForEach(TrackLine.lines(from: recorder.points)) { line in
                             MapPolyline(coordinates: line.coordinates)
                                 .stroke(.red, lineWidth: 4)
                         }
                     }
-                    .mapControls {
-                        MapUserLocationButton()
-                        MapCompass()
-                        MapScaleView()
-                    }
+                    .mapControls { MapScaleView() }
+                    .overlay(alignment: .bottomTrailing) { MapButtons(scope: mapScope, position: $camera) }
+                    .mapScope(mapScope)
                     .frame(height: 240)
                     .listRowInsets(EdgeInsets())
                 }
@@ -79,20 +78,18 @@ struct ContentView: View {
                 SessionDetailView(session: session)
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
                     Button {
                         showExportAll = true
                     } label: {
                         Label("Export all", systemImage: "square.and.arrow.up.on.square")
                     }
                     .disabled(sessions.isEmpty)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
                 }
             }
             .safeAreaInset(edge: .bottom) { ControlBar() }

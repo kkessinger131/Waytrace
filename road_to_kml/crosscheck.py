@@ -119,6 +119,17 @@ def fast_walk(path):
     T.write_recording(path, pts)
 
 
+def wrong_labels(path):
+    """A walk, then a drive the phone called walking or cycling now and then, a bike ride and a walk."""
+    at, pts = 0.0, []
+    for modes, step in (("w" * 9, 0.045), ("wdddwddddbbbbbddwwdddddsddd", 0.5), ("d" * 6, 0.05), ("b" * 25, 0.15), ("w" * 9, 0.045)):
+        for m in modes:
+            at += step
+            mode = {"d": "automotive", "b": "cycling", "w": "walking", "s": "stationary"}[m]
+            pts.append((5 * len(pts), *(T.ll(0, at) if at <= 5 else T.ll(min(at - 5, 4), 5) if at <= 9 else T.ll(4, 14 - at)), 8.0, mode))
+    T.write_recording(path, pts)
+
+
 def subway_timeline(path):
     """The ride in Google Timeline, and a second where there are no tracks."""
     data = T.subway_timeline()
@@ -223,6 +234,7 @@ JOBS = [
     ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
     ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
     ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
+    ("wrong_labels", ["--track", "labels.csv", "--no-outlines"], "labels.csv"),
     ("train", ["--track", "subway.csv", "--no-outlines"], "subway.csv"),
     ("train_back", ["--track", "subwayback.csv"], "subwayback.csv"),
     ("train_left_out", ["--track", "subway.csv", "--no-outlines", "--travel-modes", "drive,walk"], "subway.csv"),
@@ -276,7 +288,7 @@ MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": phot
           "changed.csv": flight_changed(0), "changed4.csv": flight_changed(4), "changed90.csv": flight_changed(90),
           "part1.csv": flight_part(True), "part2.csv": flight_part(False),
           "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,
-          "fastwalk.csv": fast_walk, "redeye.json": redeye}
+          "fastwalk.csv": fast_walk, "labels.csv": wrong_labels, "redeye.json": redeye}
 
 
 def flight_log(text):

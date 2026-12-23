@@ -930,6 +930,9 @@ def travel_points(points, activities, visits, log=print):
     return _drop_visits(points, visits, activities=activities, log=log)
 
 
+CHANGE_S = 90.0     # going from one way of traveling to another within this, the trips join up
+
+
 def split_trips(points, travel_modes=CATEGORIES, gap_minutes=10.0):
     """Split points that have their travel modes (travel_points) into Trips."""
     wanted = set(travel_modes)
@@ -957,7 +960,7 @@ def split_trips(points, travel_modes=CATEGORIES, gap_minutes=10.0):
                 flush()
                 cur, cat, prev = [], None, None
                 continue
-            split = False
+            split = joined = False
             if prev is not None:
                 d = haversine(prev.lat, prev.lon, p.lat, p.lon)
                 if p.t is not None and prev.t is not None:
@@ -969,10 +972,15 @@ def split_trips(points, travel_modes=CATEGORIES, gap_minutes=10.0):
                 elif d > 5000:
                     split = True
                 if (pc and cat and pc != cat) or (pc != cat and "train" in (pc, cat)):
+                    if not split and "train" not in (pc, cat) and 0 < d and p.t is not None \
+                            and prev.t is not None and dt <= CHANGE_S:
+                        joined = True
                     split = True
+            if joined and cat != "walk":
+                cur.append(p)                # the way from one to the other: by car or bike, not on foot
             if split:
                 flush()
-                cur, cat = [], None
+                cur, cat = [prev] if joined and cat == "walk" else [], None
             cur.append(p)
             if pc and cat is None:
                 cat = pc

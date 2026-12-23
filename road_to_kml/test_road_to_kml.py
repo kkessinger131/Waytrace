@@ -2123,6 +2123,42 @@ class TrainTests(TempDirTest):
         points = self.rides(drive_along([(0, 0), (0, 5)], 60))[0]
         self.assertIs(tr.not_on_foot(points), points)
 
+    def labeled(self, modes, blocks=0.5, every=5):
+        """A straight way east, one letter a point: driving, biking, walking or still. A block is
+        some 200 m, so half of one every 5 seconds is about 45 mph."""
+        name = {"d": "automotive", "b": "cycling", "w": "walking", "s": "stationary"}
+        pts = [(every * i, *ll(0, blocks * i), 8.0, name[m]) for i, m in enumerate(modes)]
+        points = self.rides(pts)[0]
+        return points, rt.split_trips(tr.not_on_foot(points))
+
+    def test_one_wrong_guess_doesnt_cut_a_drive(self):
+        for modes in ("ddddddwdddddd", "ddddddwwdddddd", "ddwdddwwdddwd", "dddddbbbbbbdddd", "wwdddddddddb", "ddddssdddd",
+                      "bbbbbbbbbb", "wwwwbbbddd", "ddwbbwbdd"):
+            points, trips = self.labeled(modes)
+            self.assertEqual([t.category for t in trips], ["drive"], modes)
+            self.assertEqual((trips[0].points[0].t, trips[0].points[-1].t), (points[0].t, points[-1].t), modes)
+
+    def test_a_moments_guess_at_low_speed(self):
+        points, trips = self.labeled("dddddwwdddd", blocks=0.05)                    # 4 mph, in traffic
+        self.assertEqual([(t.category, t.points[-1].t) for t in trips], [("drive", points[-1].t)])
+        self.assertEqual([t.category for t in self.labeled("wwwwwwwddwwwwwww", blocks=0.03)[1]], ["walk"])
+        # for longer than that, it's what the phone says
+        self.assertEqual([t.category for t in self.labeled("d" * 9 + "w" * 20 + "d" * 9, blocks=0.03)[1]], ["drive", "walk", "drive"])
+
+    def test_a_bike_ride_stays_one(self):
+        points, trips = self.labeled("b" * 40, blocks=0.2)                         # 18 mph
+        self.assertEqual([t.category for t in trips], ["bike"])
+        points, trips = self.labeled("w" * 9 + "b" * 30 + "w" * 9, blocks=0.035)
+        self.assertEqual([t.category for t in trips], ["walk", "bike", "walk"])
+        self.assertIs(tr.not_on_foot(points), points)
+
+    def test_nothing_is_lost_where_the_label_changes(self):
+        points, trips = self.labeled("w" * 9 + "d" * 20 + "b" * 20 + "w" * 9, blocks=0.045)
+        self.assertEqual([t.category for t in trips], ["walk", "drive", "bike", "walk"])
+        for a, b in zip(trips, trips[1:]):
+            self.assertEqual(a.points[-1].t, b.points[0].t)
+        self.assertEqual((trips[1].points[0].t, trips[2].points[-1].t), (points[8].t, points[49].t), "the car and the bike get the way between")
+
     # -- train or not
 
     def test_a_subway_ride(self):

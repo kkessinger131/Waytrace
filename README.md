@@ -87,7 +87,7 @@ in the same file.
 | Drift guard: also skip unless the move exceeds the fix's own accuracy | on |
 | New file at local midnight | on |
 
-All of these are in Settings (gear icon) and apply at the next RECORD. (The defaults
+All of these are in Settings (gear icon, top left) and apply at the next RECORD. (The defaults
 used to be 15 s and 20 m; a phone still on exactly those moves to the new ones
 once, and any other value you chose is kept.)
 
@@ -439,13 +439,17 @@ matching and batches. It needs a network connection for the map data.
   as drives or walks. Tracks a few meters apart can't be told apart by GPS, so
   on a line with three or four of them it may pick the wrong one. The project
   README's Trains section has the details.
-- **"Walking" too fast to be walking** (the phone sometimes keeps saying it
-  after you've got in a car or on a train) isn't mapped as a walk.
+- **Wrong labels.** On a drive the phone says "walking" or "cycling" now and
+  then. One such point used to cut the drive in two, with a gap across the cut
+  (and a missing ramp, if that's where it was), and "cycling" kept a freeway
+  drive off the freeway. Labels too fast to be right, or that last under a
+  minute amid another one, are now corrected before matching; the project
+  README has the limits.
 - **The FlightAware key:** flights come from FlightAware's AeroAPI, which needs
   your own key and goes back 10 days. Get one at
   [flightaware.com/commercial/aeroapi](https://www.flightaware.com/commercial/aeroapi/)
   (the Personal plan; a flight costs a few cents of its free $5 a month) and
-  paste it in Roads › Settings (the gear). It's kept in the iPhone's Keychain:
+  paste it in Roads › Settings (the gear, top left). It's kept in the iPhone's Keychain:
   not in backups, exports or logs, and sent only to FlightAware. Without a key,
   the log notes the flight and the roads are mapped as usual.
 - **Map roads traveled** on a recording's page runs GPS history on that
@@ -517,7 +521,7 @@ stay in step.
 | `PhotoLibrary.swift` | Reads photo times and places for the KML, the daily road map and the Photos tab |
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
-| `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings |
+| `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings. No screen has a button in its top right corner, which the owner's iPhone can't show: toolbar buttons go at the top left, **Save**, **Use point**, **Copy log** and **Cancel run** at the bottom, and a map's own buttons at its bottom right (`ScreenButtons.swift`) |
 | `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
 | `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_trains.py (`Tracks/Trains.swift`), road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid, made-up subway line and offline fakes; the cross-check and alias parity tests |

@@ -33,6 +33,8 @@ RAIL_TYPES = rt.NETWORK_TYPES["train"]
 WALK_SPEED = 2.2          # m/s: faster than this over LEG_M isn't walking...
 RUN_SPEED = 6.0           # ...or running, when that's what the phone said
 LEG_M = 200.0
+BIKE_SPEED, BIKE_M = 13.0, 400.0    # faster than this (29 mph) for this far isn't cycling
+BRIEF_S = 60.0            # a guess for less than this, amid another one, is a wrong one
 WALK_M = 150.0            # walking this far ends a ride
 WAIT_S = 20 * 60          # so does waiting this long
 WAIT_M = 60.0             # within this is waiting
@@ -161,35 +163,115 @@ def find_rides(points):
 
 
 def not_on_foot(points):
-    """The points with the phone's "walking" taken back where it was too fast for that: driving
-    if it was fast enough, else unknown. The points at its ends count for both."""
+    """The points with the phone's guesses taken back where they can't be right, as a wrong one
+    would cut a trip in two and leave out the way across the cut:
+      * "cycling" too fast for a bike was driving;
+      * "walking" too fast for that was whatever came before or after it, or else driving if it
+        was fast enough, else unknown. The points where you got on and off count for both;
+      * a guess that lasts only a moment, with the same thing before and after it, was that too."""
     out = []
     changed = False
     done = set()
     for pts in _tracks(points):
         done.add(pts[0].seg)
-        fast = too_fast(pts)
-        wrong = [f and _foot(a) and _foot(b) and (a.mode or b.mode) is not None for f, a, b in zip(fast, pts, pts[1:])]
-        i = 0
-        while i < len(pts):
-            if i == len(wrong) or not wrong[i]:
-                out.append(pts[i])
-                i += 1
-                continue
-            j = i
-            while j < len(wrong) and wrong[j]:
-                j += 1
-            a, b = pts[i], pts[j]                                   # the stretch is pts[i..j]
-            near = [p.mode for p in (pts[i - 1] if i else a, pts[j + 1] if j + 1 < len(pts) else b)
-                    if not _foot(p)]
-            speed = sum(rt.haversine(p.lat, p.lon, q.lat, q.lon) for p, q in zip(pts[i:j], pts[i + 1:j + 1])) / max(1.0, _seconds(a, b))
-            mode = near[0] if near else "IN_VEHICLE" if speed >= 8.0 else "UNKNOWN_TRAVEL"
-            out += [a] + [p._replace(mode=mode, act=None) for p in pts[i:j + 1]]
-            changed = True
-            i = j                                                   # pts[j] is on foot again, next round
+        new = _brief(_too_fast_on_foot(_too_fast_to_cycle(pts)))
+        changed = changed or new is not pts
+        out += new
     if not changed:
         return points
     return out + [p for p in points if p.seg not in done]
+
+
+def _runs(pts, same):
+    """[(i, j)]: the runs pts[i..j] for which same(p) stays the same, and is true."""
+    runs, i = [], 0
+    while i < len(pts):
+        j = i
+        while j + 1 < len(pts) and same(pts[j + 1]) == same(pts[i]):
+            j += 1
+        if same(pts[i]):
+            runs.append((i, j))
+        i = j + 1
+    return runs
+
+
+def _too_fast_to_cycle(pts):
+    """A stretch with no walking in it that was mostly too fast for a bike was driving throughout;
+    otherwise only the parts that were."""
+    step = [rt.haversine(a.lat, a.lon, b.lat, b.lon) for a, b in zip(pts, pts[1:])]
+    fast = [m > BIKE_SPEED * _seconds(a, b) for m, a, b in zip(step, pts, pts[1:])]
+    bike = [rt.mode_category(p.mode) == "bike" for p in pts]
+    out = pts
+    for i, j in _runs(pts, lambda p: not (_foot(p) or _away(p))):
+        if not any(bike[i:j + 1]):
+            continue
+        first, end = max(i - 1, 0), min(j + 1, len(pts) - 1)        # with the legs into it and out of it
+        quick, k = [], first
+        while k < end:
+            n = k
+            while n < end and fast[n]:
+                n += 1
+            if sum(step[k:n]) >= BIKE_M:
+                quick.append((k, n))                                # pts[k..n]
+            k = n + 1
+        if quick and 2 * sum(sum(step[k:n]) for k, n in quick) >= sum(step[first:end]):
+            quick = [(i, j)]
+        for k, n in quick:
+            for q in range(max(i, k), min(j, n) + 1):
+                if bike[q]:
+                    out = list(pts) if out is pts else out
+                    out[q] = pts[q]._replace(mode="IN_VEHICLE")
+    return out
+
+
+def _too_fast_on_foot(pts):
+    fast = too_fast(pts)
+    wrong = [f and (_foot(a) or _foot(b)) and (a.mode or b.mode) is not None and not (_away(a) or _away(b))
+             for f, a, b in zip(fast, pts, pts[1:])]
+    if not any(wrong):
+        return pts
+    out, i = [], 0
+    while i < len(pts):
+        if i == len(wrong) or not wrong[i]:
+            out.append(pts[i])
+            i += 1
+            continue
+        j = i
+        while j < len(wrong) and wrong[j]:
+            j += 1
+        a, b = pts[i], pts[j]                                       # the stretch is pts[i..j]
+        near = [p.mode for p in (*pts[i:j + 1], pts[i - 1] if i else a, pts[j + 1] if j + 1 < len(pts) else b)
+                if not _foot(p) and not _away(p)]
+        speed = sum(rt.haversine(p.lat, p.lon, q.lat, q.lon) for p, q in zip(pts[i:j], pts[i + 1:j + 1])) / max(1.0, _seconds(a, b))
+        mode = near[0] if near else "IN_VEHICLE" if speed >= 8.0 else "UNKNOWN_TRAVEL"
+        if _foot(a):
+            out.append(a)
+        out += [p._replace(mode=mode, act=None) if _foot(p) else p for p in pts[i:j if not _foot(b) else j + 1]]
+        i = j                                                       # pts[j] is on foot again, next round
+    return out
+
+
+def _brief(pts):
+    out, kind = pts, [None if _foot(p) and str(p.mode).upper() == "STILL" else rt.mode_category(p.mode) for p in pts]
+    known = [i for i, c in enumerate(kind) if c in ("drive", "bike", "walk", "other")]
+    k = 0
+    while k < len(known):
+        before, n = known[k], k + 1
+        while n < len(known) and kind[known[n]] != kind[before]:
+            n += 1
+        k += 1
+        if n == k or n == len(known):
+            continue                                                # the same again at once, or never
+        inside = pts[before:known[n] + 1]
+        if (inside[-1].t - inside[0].t).total_seconds() > BRIEF_S or any(_away(p) for p in inside) \
+                or (kind[before] == "walk" and any(too_fast(inside))):
+            continue
+        out = list(pts) if out is pts else out
+        for q in range(before + 1, known[n]):
+            if kind[q]:
+                out[q] = pts[q]._replace(mode=pts[before].mode, act=None)
+        k = n
+    return out
 
 
 def end_cells(p):

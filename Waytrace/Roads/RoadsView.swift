@@ -83,16 +83,16 @@ struct RoadsView: View {
             .navigationTitle("Road to KML")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                // The newest run comes last, so the gear and the map stay where they are when it
+                // appears. Nothing at the top right: see ScreenButtons.swift.
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                     Button { showFiles = true } label: { Label("Output files", systemImage: "map") }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
                     if let job = jobs.current {
                         Button { showRun = true } label: {
                             Label("Last run", systemImage: job.status == .running ? "hourglass" : "list.bullet.rectangle")
                         }
                     }
-                    Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                 }
             }
             .onChange(of: forms.mode) { _, _ in clearMessage() }

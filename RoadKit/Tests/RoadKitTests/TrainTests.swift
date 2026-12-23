@@ -82,6 +82,50 @@ final class TrainTests: EngineTestCase {
         XCTAssertEqual(Tracks.splitTrips(Trains.notOnFoot(pts)).map(\.category), ["walk", "drive", "walk"])
     }
 
+    /// A straight way east, one letter a point: driving, biking, walking or still. A block is
+    /// some 200 m, so half of one every 5 seconds is about 45 mph.
+    private func labeled(_ modes: String, _ blocks: Double = 0.5) -> [TrackPoint] {
+        modes.enumerated().map { i, m in
+            var p = pt(5 * Double(i), World.ll(0, blocks * Double(i)), 8)
+            p.mode = ["d": "IN_VEHICLE", "b": "ON_BICYCLE", "w": "WALKING", "s": "STILL"][m]
+            return p
+        }
+    }
+
+    private func trips(_ pts: [TrackPoint]) -> [Trip] { Tracks.splitTrips(Trains.notOnFoot(pts)) }
+
+    func testOneWrongGuessDoesntCutADrive() {
+        for modes in ["ddddddwdddddd", "ddddddwwdddddd", "ddwdddwwdddwd", "dddddbbbbbbdddd", "wwdddddddddb", "ddddssdddd",
+                      "bbbbbbbbbb", "wwwwbbbddd", "ddwbbwbdd"] {
+            let pts = labeled(modes), found = trips(pts)
+            XCTAssertEqual(found.map(\.category), ["drive"], modes)
+            XCTAssertEqual(found[0].points.first?.t?.date, pts.first?.t?.date, modes)
+            XCTAssertEqual(found[0].points.last?.t?.date, pts.last?.t?.date, modes)
+        }
+    }
+
+    func testAMomentsGuessAtLowSpeed() {
+        XCTAssertEqual(trips(labeled("dddddwwdddd", 0.05)).map(\.category), ["drive"])
+        XCTAssertEqual(trips(labeled("wwwwwwwddwwwwwww", 0.03)).map(\.category), ["walk"])
+        let long = String(repeating: "d", count: 9) + String(repeating: "w", count: 20) + String(repeating: "d", count: 9)
+        XCTAssertEqual(trips(labeled(long, 0.03)).map(\.category), ["drive", "walk", "drive"])
+    }
+
+    func testABikeRideStaysOne() {
+        XCTAssertEqual(trips(labeled(String(repeating: "b", count: 40), 0.2)).map(\.category), ["bike"])
+        let there = String(repeating: "w", count: 9) + String(repeating: "b", count: 30) + String(repeating: "w", count: 9)
+        XCTAssertEqual(trips(labeled(there, 0.035)).map(\.category), ["walk", "bike", "walk"])
+    }
+
+    func testNothingIsLostWhereTheLabelChanges() {
+        let modes = [("w", 9), ("d", 20), ("b", 20), ("w", 9)].map { String(repeating: $0.0, count: $0.1) }.joined()
+        let pts = labeled(modes, 0.045), found = trips(pts)
+        XCTAssertEqual(found.map(\.category), ["walk", "drive", "bike", "walk"])
+        for (a, b) in zip(found, found.dropFirst()) { XCTAssertEqual(a.points.last?.t?.date, b.points.first?.t?.date) }
+        XCTAssertEqual(found[1].points.first?.t?.date, pts[8].t?.date)
+        XCTAssertEqual(found[2].points.last?.t?.date, pts[49].t?.date)
+    }
+
     func testASubwayRide() throws {
         let found = try trains(subwayDay())
         XCTAssertEqual(found.map { "\($0.start) to \($0.end), \($0.name)" }, ["Quebec Street to North End, Test Metro - Red Line"])
