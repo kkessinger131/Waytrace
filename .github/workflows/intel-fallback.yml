@@ -1,7 +1,7 @@
 name: Intel fallback
 
-# When an Apple Silicon build is cancelled because GitHub had no Mac free for it ("The job
-# was not acquired by Runner"), start the same build on an Intel Mac. A build that ran and
+# When an Apple Silicon build ends because GitHub had no Mac free for it ("The job was not
+# acquired by Runner": the run counts as cancelled, or sometimes as failed), start the same build on an Intel Mac. A build that ran and
 # failed, one cancelled after a Mac picked it up, or one that was already on Intel is left
 # alone. Runs on a small Linux machine, which GitHub almost always has free.
 on:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   retry-on-intel:
-    if: github.event.workflow_run.conclusion == 'cancelled'
+    if: contains(fromJSON('["cancelled", "failure"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,5 +35,5 @@ jobs:
             echo "No Apple Silicon Mac picked up run $RUN_ID; starting the build on an Intel Mac."
             gh workflow run build-ipa.yml --repo "$REPO" --ref "$BRANCH" -f runner=macos-26-intel
           else
-            echo "Run $RUN_ID was cancelled after it started, or was already on Intel: nothing to do."
+            echo "Run $RUN_ID ended after it started, or was already on Intel: nothing to do."
           fi
