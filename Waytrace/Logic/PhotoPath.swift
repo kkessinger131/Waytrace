@@ -35,6 +35,26 @@ enum PhotoPath {
         }
     }
 
+    /// The line under the map: how many are on the chosen days, of how many in all (so a day
+    /// without any doesn't look like an empty library), and how many have no location.
+    static func countText(_ span: Span, shown: Int, all: Int, unlocated: Int, limited: Bool) -> String {
+        var s = "\(shown) photo(s) and video(s) with a location"
+        switch span {
+        case .all: break
+        case .day: s += " on this day, of \(all) in all"
+        case .range: s += " on these days, of \(all) in all"
+        }
+        if unlocated > 0 { s += "; \(unlocated) without one aren't shown" }
+        if limited { s += ". Only the photos you've shared with Waytrace are here" }
+        return s + "."
+    }
+
+    /// The day to start on: today, or the last day with a photo if today has none.
+    static func startDay(today: Date, taken: [Date], calendar: Calendar = .current) -> Date {
+        guard let last = taken.filter({ $0 <= today }).max(), !taken.contains(where: { calendar.isDate($0, inSameDayAs: today) }) else { return today }
+        return last
+    }
+
     /// photos_2026-11-20.kml, photos_2026-11-18_to_2026-11-20.kml or photos_all.kml.
     static func fileName(_ span: Span, day: Date, from: Date, to: Date, calendar: Calendar = .current) -> String {
         let f = DateFormatter()

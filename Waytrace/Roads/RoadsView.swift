@@ -227,9 +227,9 @@ struct RoadsView: View {
         let rows = m == .batch ? forms.batch : []
         Task {
             // The photo lists the run reads (--photos) come from the library, for its dates.
-            let note = await jobs.preparePhotoLists(argv: argv, rows: rows, ask: true)
-            if jobs.run(argv, label: label) != nil { showRun = true }
-            if let note { setMessage(note) }
+            let started = await jobs.start(argv, rows: rows, label: label)
+            if started.job != nil { showRun = true }
+            if let note = started.note { setMessage(note) }
         }
     }
 

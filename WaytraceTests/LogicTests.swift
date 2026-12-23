@@ -475,6 +475,30 @@ final class PhotoListTests: XCTestCase {
         XCTAssertEqual(PhotoList.window("all", calendar: cal), Date.distantPast...Date.distantFuture)
     }
 
+    /// Map roads traveled: the recording's own days, not every photo there is.
+    func testAListForOneRecording() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: -8 * 3600)!
+        let t = Date(timeIntervalSince1970: 1_798_020_000)          // 2026-12-23 10:00:00 UTC, 02:00 there
+        let argv = ["--track", "Inputs/a.json", "--date", "all", "--photos", "Inputs/photos_all.csv", "--flights"]
+        XCTAssertEqual(PhotoList.argv(argv, from: t, to: t.addingTimeInterval(3600), calendar: cal)[5], "Inputs/photos_2026-12-23.csv")
+        XCTAssertEqual(PhotoList.argv(argv, from: t.addingTimeInterval(-10 * 3600), to: t, calendar: cal),
+                       ["--track", "Inputs/a.json", "--date", "all", "--photos", "Inputs/photos_2026-12-22_to_2026-12-23.csv", "--flights"])
+        XCTAssertEqual(PhotoList.argv(["--track", "x"], from: t, to: t, calendar: cal), ["--track", "x"])
+    }
+
+    func testAMissingListNeverStopsARun() {
+        let argv = ["--track", "a.json", "--photos", "Inputs/photos_all.csv", "--flights"]
+        let there = PhotoList.withoutMissing(argv) { _ in true }
+        XCTAssertEqual(there.argv, argv)
+        XCTAssertEqual(there.missing, 0)
+        let gone = PhotoList.withoutMissing(argv) { _ in false }
+        XCTAssertEqual(gone.argv, ["--track", "a.json", "--flights"])
+        XCTAssertEqual(gone.missing, 1)
+        let mine = PhotoList.withoutMissing(["--photos", "my.csv", "Inputs/photos_2026-10-30.csv"]) { _ in false }
+        XCTAssertEqual(mine.argv, ["--photos", "my.csv"], "a file you named yourself is still asked for")
+    }
+
     func testCSV() {
         let t = Date(timeIntervalSince1970: 1_793_365_320)          // 2026-10-30 13:02:00 UTC
         var a = PhotoInfo(id: "1", fileName: "IMG_1234.HEIC", taken: t, latitude: 38.9312345, longitude: -77.0612345)
@@ -580,6 +604,25 @@ final class PhotoPathTests: XCTestCase {
         f.calendar = cal; f.timeZone = cal.timeZone; f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm"
         return f.date(from: s)!
+    }
+
+    func testWhatTheTabSays() {
+        func say(_ span: PhotoPath.Span, _ shown: Int, _ unlocated: Int, limited: Bool = false) -> String {
+            PhotoPath.countText(span, shown: shown, all: 8214, unlocated: unlocated, limited: limited)
+        }
+        XCTAssertEqual(say(.all, 8214, 3), "8214 photo(s) and video(s) with a location; 3 without one aren't shown.")
+        XCTAssertEqual(say(.day, 0, 0), "0 photo(s) and video(s) with a location on this day, of 8214 in all.")
+        XCTAssertEqual(say(.range, 12, 1), "12 photo(s) and video(s) with a location on these days, of 8214 in all; 1 without one aren't shown.")
+        XCTAssertTrue(say(.all, 5, 0, limited: true).hasSuffix("Only the photos you've shared with Waytrace are here."))
+    }
+
+    func testTheDayToStartOn() {
+        let now = date("2026-12-23 11:10")
+        let start = { (taken: [Date]) in PhotoPath.startDay(today: now, taken: taken, calendar: self.cal) }
+        XCTAssertEqual(start([date("2026-12-20 09:00"), date("2026-12-22 18:00")]), date("2026-12-22 18:00"))
+        XCTAssertEqual(start([date("2026-12-22 18:00"), date("2026-12-23 08:00")]), now, "today has one")
+        XCTAssertEqual(start([]), now)
+        XCTAssertEqual(start([date("2027-01-05 08:00")]), now, "a camera with a wrong clock")
     }
 
     func testSpans() {

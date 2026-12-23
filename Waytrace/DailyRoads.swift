@@ -154,12 +154,11 @@ final class DailyRoads: ObservableObject {
         runningID = entry.id
         Task {
             // Photos taken that day add points to the trips they were taken on (--photos).
-            _ = await jobs.preparePhotoLists(argv: argv, ask: false)
-            let started = jobs.run(argv, label: label, automatic: true) { job in
+            let started = await jobs.start(argv, label: label, automatic: true) { job in
                 if let before { try? FileManager.default.removeItem(at: before) }
                 DailyRoads.shared.finished(entry, recording: recording, name: name, job: job, input: input)
             }
-            if started == nil { DailyRoads.shared.runningID = nil }
+            if started.job == nil { DailyRoads.shared.runningID = nil }
         }
     }
 

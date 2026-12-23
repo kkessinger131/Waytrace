@@ -45,6 +45,34 @@ enum PhotoList {
         return lo...hi
     }
 
+    /// A command line for one recording (--date all) with its photo list named for the
+    /// recording's own days instead: Inputs/photos_2026-10-30.csv, not photos_all.csv.
+    static func argv(_ argv: [String], from first: Date, to last: Date, calendar: Calendar = .current) -> [String] {
+        func day(_ d: Date) -> String {
+            let c = calendar.dateComponents([.year, .month, .day], from: d)
+            return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
+        }
+        let a = day(min(first, last)), b = day(max(first, last))
+        return argv.map { $0 == argPath("all") ? argPath(a == b ? a : "\(a)..\(b)") : $0 }
+    }
+
+    /// The command line without the photo lists that couldn't be made (`exists` says which are
+    /// there): photos only help, so a missing list never stops a map. Other --photos files are
+    /// left for the run to complain about.
+    static func withoutMissing(_ argv: [String], exists: (String) -> Bool) -> (argv: [String], missing: Int) {
+        var out: [String] = [], missing = 0, i = 0
+        while i < argv.count {
+            guard argv[i] == "--photos" else { out.append(argv[i]); i += 1; continue }
+            var paths: [String] = []
+            i += 1
+            while i < argv.count && !argv[i].hasPrefix("--") { paths.append(argv[i]); i += 1 }
+            let keep = paths.filter { dateSpec(of: $0) == nil || exists($0) }
+            missing += paths.count - keep.count
+            if !keep.isEmpty || paths.isEmpty { out += ["--photos"] + keep }
+        }
+        return (out, missing)
+    }
+
     /// CSV text: the file name without its extension (IMG_1234), the time in UTC (the run
     /// shows it in the local time of the nearest point), and the place where there is one.
     static func csv(_ photos: [PhotoInfo]) -> String {

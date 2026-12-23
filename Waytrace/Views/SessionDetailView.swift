@@ -11,6 +11,7 @@ struct SessionDetailView: View {
     @State private var showExport = false
     @State private var showRoadRun = false
     @State private var roadsMessage: String?
+    @State private var startingRoads = false
     @ObservedObject private var roads = RoadJobs.shared
 
     private var isActive: Bool { recorder.isRecording && session.name == recorder.sessionName }
@@ -29,17 +30,26 @@ struct SessionDetailView: View {
             form.recordings = false     // just this recording, not every other one
             form.pickSomeTrips()
             var argv = form.build().0
-            // A flight that took off in the recording before (cut at midnight) landed in this one.
-            if form.flights, let first = TrackStore.shared.loadPoints(from: session.url).first?.time,
-               let before = roads.beforeInput(session.name, first: first) {
-                argv += ["--before", roads.argPath(before)]
+            let recorded = TrackStore.shared.loadPoints(from: session.url)
+            if let first = recorded.first?.time, let last = recorded.last?.time {
+                argv = PhotoList.argv(argv, from: first, to: last)
+                // A flight that took off in the recording before (cut at midnight) landed in this one.
+                if form.flights, let before = roads.beforeInput(session.name, first: first) {
+                    argv += ["--before", roads.argPath(before)]
+                }
             }
             let label = "Roads traveled: " + (session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
-            if roads.run(argv, label: label) != nil {
-                roadsMessage = nil
-                showRoadRun = true
-            } else {
-                roadsMessage = "A Road to KML run is already in progress."
+            startingRoads = true
+            Task {
+                // Photos taken during the recording help find the roads.
+                let started = await roads.start(argv, photosIn: PhotoPlacer.window(recorded), label: label)
+                startingRoads = false
+                if started.job != nil {
+                    roadsMessage = started.note
+                    showRoadRun = true
+                } else {
+                    roadsMessage = "A Road to KML run is already in progress."
+                }
             }
         } catch {
             roadsMessage = "Couldn't prepare the recording: \(error.localizedDescription)"
@@ -147,7 +157,7 @@ struct SessionDetailView: View {
                 Button(action: mapRoads) {
                     Label("Map roads traveled", systemImage: "road.lanes")
                 }
-                .disabled(shown.count < 2 || roads.isRunning || isActive)
+                .disabled(shown.count < 2 || roads.isRunning || startingRoads || isActive)
             } footer: {
                 if let roadsMessage {
                     Text(roadsMessage).foregroundStyle(.orange)

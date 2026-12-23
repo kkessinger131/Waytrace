@@ -114,11 +114,8 @@ struct PhotosView: View {
 
     private var countText: String {
         guard loaded else { return loading ? "Reading your photo library…" : " " }
-        var s = "\(shown.count) photo(s) and video(s) with a location"
-        let without = unlocated.filter(inSpan).count
-        if without > 0 { s += "; \(without) without one aren't shown" }
-        if access == .limited { s += ". Only the photos you've shared with Waytrace are here" }
-        return s + "."
+        return PhotoPath.countText(span, shown: shown.count, all: spots.count, unlocated: unlocated.filter(inSpan).count,
+                                   limited: access == .limited)
     }
 
     private func load(force: Bool) async {
@@ -131,6 +128,8 @@ struct PhotosView: View {
         let result = await Task.detached(priority: .userInitiated) { PhotoLibrary.allSpots() }.value
         spots = result.spots
         unlocated = result.unlocated
+        // The day starts on today, which may not have a photo yet.
+        if !loaded, Calendar.current.isDateInToday(day) { day = PhotoPath.startDay(today: day, taken: spots.map(\.taken)) }
         loaded = true
         loading = false
         loadedAt = Date()

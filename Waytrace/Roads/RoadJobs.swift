@@ -295,7 +295,8 @@ final class RoadJobs: ObservableObject {
     /// Writes the photo lists (Inputs/photos_<dates>.csv) that argv or batch rows name, from
     /// the photo library, just before a run. Without access to the photos the lists are left
     /// empty, and the note to show is returned.
-    func preparePhotoLists(argv: [String], rows: [[String: String]] = [], ask: Bool) async -> String? {
+    /// `window`: only the photos taken then, whatever dates the lists are named for.
+    func preparePhotoLists(argv: [String], rows: [[String: String]] = [], window only: ClosedRange<Date>? = nil, ask: Bool) async -> String? {
         var specs: [String: String] = [:]
         var i = 0
         while i < argv.count {
@@ -318,7 +319,7 @@ final class RoadJobs: ObservableObject {
         let allowed = access == .allowed || access == .limited
         try? FileManager.default.createDirectory(at: inputsDirectory, withIntermediateDirectories: true)
         for (path, spec) in specs {
-            let window = PhotoList.window(spec)
+            let window = only ?? PhotoList.window(spec)
             var photos: [PhotoInfo] = []
             if allowed {
                 photos = await Task.detached(priority: .userInitiated) {
@@ -330,13 +331,27 @@ final class RoadJobs: ObservableObject {
         return allowed ? nil : "Waytrace can't see your photos (Settings › Privacy & Security › Photos), so this run doesn't use them."
     }
 
+    /// Makes the photo lists a run reads, then starts it: every run that can have --photos
+    /// starts here. The job is nil if one is already running; the note is about the photos.
+    func start(_ argv: [String], rows: [[String: String]] = [], photosIn window: ClosedRange<Date>? = nil, label: String,
+               automatic: Bool = false, onFinish: (@MainActor (RoadJob) -> Void)? = nil) async -> (job: RoadJob?, note: String?) {
+        if isRunning { return (nil, nil) }
+        let note = await preparePhotoLists(argv: argv, rows: rows, window: window, ask: !automatic)
+        return (run(argv, label: label, automatic: automatic, onFinish: onFinish), note)
+    }
+
     /// Start a run. Returns the job, or nil if one is already running. `automatic` runs (the
     /// daily road map) always notify when they finish; others only if you've left the app.
     @discardableResult
     func run(_ argv: [String], label: String, automatic: Bool = false,
              onFinish: (@MainActor (RoadJob) -> Void)? = nil) -> RoadJob? {
         if isRunning { return nil }
+        let (argv, missing) = PhotoList.withoutMissing(argv) { FileManager.default.fileExists(atPath: url(forArg: $0).path) }
         let job = RoadJob(label: label, argv: argv)
+        if missing > 0 {
+            let text = "  Note: the list of your photos couldn't be made, so this run doesn't use them."
+            job.lines = [LogLine(id: 0, text: text, kind: LogLine.classify(text))]
+        }
         current = job
         self.onFinish = onFinish
         self.automatic = automatic

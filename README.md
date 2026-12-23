@@ -326,7 +326,8 @@ into numbered clusters where they're dense; tap a cluster to zoom in, or a
 photo for its file name, time and a small picture.
 
 Choose **Day**, **Range** (first and last day) or **All**, and the map shows
-just those. **Make KML line** writes a red line through them in the order
+just those; the line under it says how many there are, of how many in all. Day
+starts on today, or on the last day with a photo if today has none yet. **Make KML line** writes a red line through them in the order
 they were taken, with a pin for each one named by its file (`IMG_1234`) and
 holding its time and altitude; turn off **Photo markers in the KML** for the
 line alone. The file goes to `Exports/` as `photos_2026-11-08.kml`,
@@ -448,7 +449,9 @@ matching and batches. It needs a network connection for the map data.
   not in backups, exports or logs, and sent only to FlightAware. Without a key,
   the log notes the flight and the roads are mapped as usual.
 - **Map roads traveled** on a recording's page runs GPS history on that
-  recording alone, with the GPS history tab's source and surface options.
+  recording alone, with the GPS history tab's source and surface options, and
+  the photos taken during it (with Use my photos on). If a list of photos can't
+  be made, the run says so and goes on without it.
 - **Run** shows the live log (cancel any time), the result on a map (Streets
   or Satellite, red pins for junctions left round, a line file's red line and
   photos) and share buttons for the
