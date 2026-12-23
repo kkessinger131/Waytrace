@@ -243,7 +243,8 @@ final class FakeWorld {
             },
             countyAreaID: { _, s in s == "Maryland" ? 2 : 5 },
             cityAreaID: { _, _ in 1 },
-            fetchURL: { _ in throw NetError.connection("offline") })
+            fetchURL: { _ in throw NetError.connection("offline") },
+            flightAware: { _, _ in throw NetError.connection("offline") })
     }
 }
 

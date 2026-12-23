@@ -258,7 +258,7 @@ extension RoadToKML {
         log(RoadToKML.rule)
         log(o.lineOnly ? "  Output: line only" : "  Source: \(label)")
 
-        var trips: [Trip]
+        var trips: [Trip], flights: [String] = []
         do {
             let photos = try o.photos.map { try readPhotos($0) } ?? []
             var files: [(path: String, data: Data)] = []
@@ -267,15 +267,19 @@ extension RoadToKML {
                     throw InputError("[Errno 2] No such file or directory: \(AliasEngine.pyRepr(p))")
                 }
             }
-            let read = try Tracks.readPoints(files, dateSpec: o.date, recordings: o.recordings.map { recordingSource($0) },
+            var read = try Tracks.readPoints(files, dateSpec: o.date, recordings: o.recordings.map { recordingSource($0) }, eve: o.flights,
                                              log: { [unowned self] in self.log($0) })
             if o.line || o.lineOnly {
                 let lineOutput = try writeLine(o, read, photos)
                 if o.lineOnly {
+                    if o.flights { _ = try findFlights(Flights.findHops(read.points, eve: read.eve)) }
                     log("\nDone. Open \(lineOutput) in Google Earth or any KML viewer.\n")
                     return lineOutput
                 }
             }
+            let hops = Flights.findHops(read.points, eve: read.eve)
+            if o.flights { flights = try findFlights(hops) }
+            read.points = Flights.withoutAir(read.points, hops)
             trips = Tracks.tripsFromPoints(read.points, read.activities, read.visits, travelModes: travel,
                                            log: { [unowned self] in self.log($0) })
             if !trips.isEmpty && !photos.isEmpty {
@@ -285,6 +289,10 @@ extension RoadToKML {
             throw fail(e.description)
         } catch let e as XMLParseError {
             throw fail(e.description)
+        }
+        if trips.isEmpty, let last = flights.last {
+            log("\nDone. No trips on the ground to map; \(flights.count) flight(s) saved.\n")
+            return last
         }
         if trips.isEmpty { throw fail("No trips found for those dates and travel modes.") }
 

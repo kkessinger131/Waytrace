@@ -21,6 +21,9 @@ extension RoadToKML {
         lastPins = []
         lastTrips = []
         lastLineOutput = nil
+        flightOutputs = []
+        flightChoices = []
+        flightTrouble = nil
         log.resetLastError()
         do {
             let out = try main(argv)
@@ -61,6 +64,12 @@ extension RoadToKML {
             let o = try OptionParser.parse(argv)
             if !o.batch.isEmpty || o.help { return nil }
             let (modes, _) = try Planning.parseSources(o.source)
+            if !Py.strip(o.flight).isEmpty {
+                if o.track != nil || !o.road.isEmpty { return "--flight can't be used with --track or --road" }
+                if DayDate(iso: Py.strip(o.date ?? "")) == nil { return "--flight needs --date YYYY-MM-DD, the day it left" }
+                return nil
+            }
+            if o.flights && o.track == nil { return "--flights goes with --track (for one flight, use --flight)" }
             if o.track != nil {
                 if !o.road.isEmpty { return "--track and --road can't be used together" }
                 if modes == ["xml"] { return "--source xml can't be used with --track" }
@@ -83,6 +92,8 @@ extension RoadToKML {
             return nil
         }
         if !o.batch.isEmpty { return try runBatch(o.batch, argv) }
+        if !Py.strip(o.flight).isEmpty { return try runFlight(o) }
+        if o.flights && o.track == nil { throw UsageError("--flights goes with --track (for one flight, use --flight)") }
         if o.track != nil { return try runTracks(o) }
         return try runRoad(o)
     }
@@ -102,11 +113,13 @@ extension RoadToKML {
         "output": "--output", "notes": "--notes", "lanes": "--lanes", "leftwidth": "--leftwidth",
         "rightwidth": "--rightwidth", "from": "--from", "to": "--to", "track": "--track", "date": "--date",
         "travel_modes": "--travel-modes", "photos": "--photos", "recordings": "--recordings",
+        "flight": "--flight",
     ]
     static let batchFlagColumns: [String: (String, String?)] = [
         "strip_inner": ("--strip-inner", nil), "wait": ("--wait", nil), "ramps": ("--ramps", nil),
         "junctions": ("--junctions", "--no-junctions"), "outlines": ("--outlines", "--no-outlines"),
         "line": ("--line", nil), "line_only": ("--line-only", nil),
+        "flights": ("--flights", nil),
     ]
     static let trueWords: Set<String> = ["1", "y", "yes", "true", "x", "on"]
     static let falseWords: Set<String> = ["0", "n", "no", "false", "off"]
@@ -184,7 +197,7 @@ extension RoadToKML {
             let values = row.map { Py.strip($0.1 ?? "") }
             if !values.contains(where: { !$0.isEmpty }) || (values.first ?? "").hasPrefix("#") { continue }
             func col(_ k: String) -> String? { row.first { $0.0 == k }?.1.flatMap { $0.isEmpty ? nil : $0 } }
-            let label = col("road") ?? col("track") ?? "row \(lineNo)"
+            let label = col("road") ?? col("track") ?? col("flight") ?? "row \(lineNo)"
             log("\n######## Row \(lineNo): \(label) ########")
             log.resetLastError()
             do {

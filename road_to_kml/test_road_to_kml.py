@@ -27,6 +27,8 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
+import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 
@@ -38,6 +40,7 @@ os.environ["ROAD_TO_KML_MIRROR_STATS"] = os.path.join(STATS_DIR, "overpass_mirro
 
 import mirror_stats as ms          # noqa: E402
 import road_aliases as ra          # noqa: E402
+import road_flights as rf          # noqa: E402
 import road_tracks as rt           # noqa: E402
 import road_to_kml as rk           # noqa: E402
 from shapely.geometry import LineString, Point, Polygon   # noqa: E402
@@ -1828,8 +1831,374 @@ sys.path.insert(0, {here!r})
 import test_road_to_kml as T
 import road_to_kml as rk
 T.install_fakes()
+T.install_flightaware()
 rk.main(sys.argv[1:])
 """
+
+
+# ---------------------------------------------------------------------------
+# Flights (--flight, --flights), with a stand-in for FlightAware's AeroAPI
+# ---------------------------------------------------------------------------
+
+FA_NOW = datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc)
+FA_AIRPORTS = {                       # code: (ICAO, latitude, longitude, time zone)
+    "DCA": ("KDCA", 38.8521, -77.0377, "America/New_York"), "ORD": ("KORD", 41.9786, -87.9048, "America/Chicago"),
+    "DFW": ("KDFW", 32.8968, -97.0380, "America/Chicago"), "SFO": ("KSFO", 37.6190, -122.3749, "America/Los_Angeles"),
+}
+
+
+def utc(day, hour, minute=0):
+    return datetime(2026, 10, day, hour, minute, tzinfo=timezone.utc)
+
+
+def fa_flight(ident, orig, dest, off, on, **more):
+    """A flight as AeroAPI describes it (the fields road_flights uses)."""
+    def place(c):
+        icao, _, _, tz = FA_AIRPORTS[c]
+        return {"code": icao, "code_icao": icao, "code_iata": c, "code_lid": c, "timezone": tz, "name": c, "city": c}
+    z = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ") if t else None          # noqa: E731
+    f = {"ident": ident, "ident_icao": ident, "ident_iata": None, "fa_flight_id": f"{ident}-{off:%d%H%M}-schedule-0001",
+         "cancelled": False, "diverted": False, "origin": place(orig), "destination": place(dest),
+         "scheduled_out": z(off - timedelta(minutes=25)), "actual_out": z(off - timedelta(minutes=15)),
+         "scheduled_off": z(off - timedelta(minutes=10)), "actual_off": z(off),
+         "actual_on": z(on), "actual_in": z(on + timedelta(minutes=8)) if on else None}
+    f.update(more)
+    return f
+
+
+def fly(orig, dest, k):
+    """(lat, lon, feet) a fraction k of the way, with a climb, a cruise and a descent."""
+    (_, la, lo, _), (_, lb, lob, _) = FA_AIRPORTS[orig], FA_AIRPORTS[dest]
+    bow = 0.4 * math.sin(math.pi * k)                       # not quite a straight line
+    return la + (lb - la) * k + bow, lo + (lob - lo) * k, 35000 * min(1.0, k / 0.15, (1 - k) / 0.2)
+
+
+FA_FLIGHTS = [
+    fa_flight("UAL512", "DCA", "ORD", utc(30, 15, 0), utc(30, 16, 50)),
+    fa_flight("AAL731", "DCA", "ORD", utc(30, 16, 30), utc(30, 18, 20)),
+    fa_flight("UAL1204", "DCA", "ORD", utc(30, 18, 10), utc(30, 20, 0)),
+    fa_flight("UAL600", "DCA", "ORD", utc(30, 15, 30), utc(30, 17, 20), cancelled=True),
+    fa_flight("SWA528", "DFW", "DCA", utc(29, 13, 0), utc(29, 15, 45)),
+    fa_flight("SWA528", "DCA", "ORD", utc(29, 17, 0), utc(29, 18, 55)),
+    fa_flight("AAL2177", "DFW", "SFO", utc(30, 21, 0), utc(31, 0, 40)),
+    fa_flight("UAL88", "DFW", "SFO", utc(30, 3, 0), utc(30, 6, 40)),
+    fa_flight("UAL99", "ORD", "SFO", utc(31, 9, 0), None),
+]
+
+
+class FakeFlightAware:
+    """Answers the three AeroAPI lookups road_flights makes. `asked` lists them, `replies`
+    keeps every answer (crosscheck.py hands them to the Swift port)."""
+
+    def __init__(self):
+        self.asked, self.replies, self.fail, self.keys = [], {}, [], set()
+
+    def track(self, fid):
+        f = next(f for f in FA_FLIGHTS if f["fa_flight_id"] == fid)
+        o, d = f["origin"]["code_iata"], f["destination"]["code_iata"]
+        off, on = rf._t(f["actual_off"]), rf._t(f["actual_on"])
+        n = int((on - off).total_seconds() // 60)
+        pos = [{"latitude": FA_AIRPORTS[o][1], "longitude": FA_AIRPORTS[o][2], "altitude": 0, "groundspeed": 12,
+                "timestamp": rf._iso(off - timedelta(minutes=5)), "update_type": "X"}]
+        for i in range(n + 1):
+            lat, lon, ft = fly(o, d, i / n)
+            pos.append({"fa_flight_id": None, "latitude": round(lat, 5), "longitude": round(lon, 5), "altitude": round(ft / 100),
+                        "groundspeed": 440, "heading": 280, "altitude_change": "-",
+                        "timestamp": rf._iso(off + timedelta(minutes=i)), "update_type": "A"})
+        return {"actual_distance": 612, "positions": pos}
+
+    def __call__(self, url, key):
+        self.asked.append(url)
+        self.keys.add(key)
+        if self.fail:
+            status, data = self.fail.pop(0)
+        else:
+            status, data = 200, self.answer(url)
+        body = json.dumps(data).encode("utf-8")
+        self.replies[url] = [status, body.decode("utf-8")]
+        return status, body
+
+    def answer(self, url):
+        u = urllib.parse.urlparse(url)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        parts = [urllib.parse.unquote(p) for p in u.path.split("/")[2:]]
+        codes = lambda a: {a["code_icao"], a["code_iata"]}                 # noqa: E731
+        inside = lambda f: rf._t(q["start"]) <= rf._t(f["scheduled_out"]) < rf._t(q["end"])      # noqa: E731
+        if "start" in q and rf._t(q["start"]) < FA_NOW - timedelta(days=10):
+            raise AssertionError("start is more than 10 days ago: AeroAPI refuses that")
+        if parts[0] == "flights" and parts[-1] == "track":
+            return self.track(parts[1])
+        if parts[0] == "flights":
+            return {"links": None, "num_pages": 1, "flights": [f for f in FA_FLIGHTS if f["ident"] == parts[1] and inside(f)]}
+        if parts[0] == "airports" and parts[2:4] == ["flights", "to"]:
+            hits = [f for f in FA_FLIGHTS if parts[1] in codes(f["origin"]) and parts[4] in codes(f["destination"]) and inside(f)]
+            return {"links": None, "num_pages": 1, "flights": [{"segments": [f]} for f in hits]}
+        raise AssertionError(url)
+
+
+def install_flightaware():
+    fake = FakeFlightAware()
+    rf._http_get, rf._now, rf._sleep = fake, lambda: FA_NOW, lambda s: None
+    os.environ["FLIGHTAWARE_API_KEY"] = "test-key"
+    return fake
+
+
+def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True):
+    """A recording of a drive in northwest DC, waiting at DCA, a flight (with or without points
+    in the air) and walking around ORD: (seconds after 09:00 EDT, lat, lon, accuracy, activity)."""
+    f = next(f for f in FA_FLIGHTS if f["ident"] == ident)
+    off, on = ((rf._t(f[k]) - T_DAY).total_seconds() for k in ("actual_off", "actual_on"))
+    pts = [(s, la, lo, 5.0, "automotive") for s, la, lo in drive_along([(0, 0), (0, 3), (4, 3)], 60, secs_per_point=5)] if drive else []
+    dca, ord_ = FA_AIRPORTS["DCA"], FA_AIRPORTS["ORD"]
+    pts += [(off - wait - 300 + 30 * i, dca[1] + 0.0003 * i, dca[2] - 0.004, 12.0, "walking") for i in range(8)]
+    if air:
+        n = int((on - off) // 20)
+        for i in range(n + 1):
+            if n // 3 < i < n // 2:
+                continue                                   # no signal away from the window for a while
+            lat, lon, _ = fly("DCA", "ORD", i / n)
+            pts.append((off + (on - off) * i / n, lat + 0.0004, lon - 0.0003, 20.0, "stationary"))
+    pts += [(on + late + 20 * i, ord_[1] - 0.0002 * i, ord_[2] + 0.012, 10.0, "walking") for i in range(12)]
+    return pts
+
+
+AIR_KMZ_FLIGHT = """		<Placemark>
+			<name>IAH-DCA UAL2311 20250604</name>
+			<styleUrl>#default000</styleUrl>
+			<gx:Track>
+				<tessellate>1</tessellate>
+				<altitudeMode>absolute</altitudeMode>
+				<gx:coord>-95.30365 29.97778 183</gx:coord>
+				<gx:coord>-95.2925 29.98439 366</gx:coord>
+			</gx:Track>
+		</Placemark>"""
+
+
+class FlightTests(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        self.real = rf._http_get, rf._now, rf._sleep
+        self.fa = install_flightaware()
+
+    def tearDown(self):
+        rf._http_get, rf._now, rf._sleep = self.real
+        os.environ.pop("FLIGHTAWARE_API_KEY", None)
+        super().tearDown()
+
+    def points(self, pts):
+        write_recording("rec.csv", pts)
+        return rt.read_track_file("rec.csv")[0]
+
+    # -- the KML
+
+    def test_laid_out_like_air_kmz(self):
+        text = rf.flight_kml("IAH-DCA UAL2311 20250604", [
+            {"latitude": 29.97778, "longitude": -95.30365, "altitude": 6, "timestamp": "2025-06-04T15:00:00Z"},
+            {"latitude": 29.98439, "longitude": -95.2925, "altitude": 12, "timestamp": "2025-06-04T15:00:16Z"}])
+        self.assertIn(AIR_KMZ_FLIGHT.replace("#default000", "#default00"), text)
+        self.assertNotIn("when", text)
+        self.assertNotIn("Time", text)
+        root = ET.fromstring(text)
+        k, g = "{http://www.opengis.net/kml/2.2}", "{http://www.google.com/kml/ext/2.2}"
+        folder = root.find(f"{k}Document/{k}Folder")
+        self.assertEqual((folder.find(f"{k}name").text, folder.find(f"{k}description").text), ("air", "get from flightaware"))
+        self.assertEqual(len(folder.findall(f"{k}Placemark/{g}Track/{g}coord")), 2)
+        self.assertEqual([e.text for e in root.iter(f"{k}color")], ["00ffffff", "00ffffff", "99ffffff"] * 2)
+
+    # -- finding flights
+
+    def test_a_flight_recorded_by_the_window(self):
+        hops = rf.find_hops(self.points(flight_day()))
+        self.assertEqual([(h.origins[0], h.dests[0]) for h in hops], [(("DCA", "KDCA"), ("ORD", "KORD"))])
+        self.assertGreater(len(hops[0].air), 200)
+        self.assertLess(hops[0].start.t, utc(30, 15, 1))
+        self.assertGreater(hops[0].end.t, utc(30, 16, 49))
+
+    def test_a_flight_with_the_phone_off(self):
+        hops = rf.find_hops(self.points(flight_day(air=False)))
+        self.assertEqual([(h.origins[0][0], h.dests[0][0], len(h.air)) for h in hops], [("DCA", "ORD", 0)])
+
+    def test_repeated_fixes_in_the_air(self):
+        # In a metal tube the phone sometimes reports the same place for minutes, then catches up.
+        pts, held = [], None
+        for p in flight_day():
+            if utc(30, 15, 40) <= T_DAY + timedelta(seconds=p[0]) < utc(30, 15, 46):
+                held = held or p
+                p = (p[0],) + held[1:]
+            pts.append(p)
+        self.assertEqual(len(rf.find_hops(self.points(pts))), 1)
+
+    def test_not_flights(self):
+        a, b = FA_AIRPORTS["DCA"], FA_AIRPORTS["ORD"]
+        drive = [(60 * i, a[1] + (b[1] - a[1]) * i / 600, a[2] + (b[2] - a[2]) * i / 600) for i in range(601)]
+        self.assertEqual(rf.find_hops(self.points(drive)), [], "a 10-hour drive between two airports")
+        spike = drive_along([(0, 0), (0, 5)], 60, secs_per_point=10)
+        spike[3] = (spike[3][0], *b[1:3])
+        self.assertEqual(rf.find_hops(self.points(spike)), [], "one wild fix")
+        self.assertEqual(rf.find_hops(self.points([(0, *ll(0, 0)), (10800, 39.9526, -75.1652)])), [],
+                         "a drive to Philadelphia with the phone off")
+
+    def test_two_flights_with_a_connection(self):
+        one = flight_day()
+        out = FA_AIRPORTS["ORD"]
+        sfo = FA_AIRPORTS["SFO"]
+        t = one[-1][0] + 3600
+        two = [(t + 60 * i, out[1] + (sfo[1] - out[1]) * i / 240, out[2] + (sfo[2] - out[2]) * i / 240) for i in range(241)]
+        hops = rf.find_hops(self.points(one + two + [(t + 60 * 260, sfo[1], sfo[2])]))
+        self.assertEqual([(h.origins[0][0], h.dests[0][0]) for h in hops], [("DCA", "ORD"), ("ORD", "SFO")])
+
+    # -- which flight it was
+
+    def which(self, pts):
+        hop, = rf.find_hops(self.points(pts))
+        flight, track, choices = rf.identify(hop, "k", log=lambda s: None)
+        return rf.flight_name(flight) if flight else None, [c.ident for c in choices]
+
+    def test_the_right_flight_by_its_times(self):
+        self.assertEqual(self.which(flight_day("UAL512")), ("DCA-ORD UAL512 20261030", []))
+        self.assertEqual(self.which(flight_day("AAL731")), ("DCA-ORD AAL731 20261030", []))
+        self.assertEqual(self.which(flight_day("AAL731", air=False)), ("DCA-ORD AAL731 20261030", []))
+
+    def test_early_at_the_airport_but_points_in_the_air(self):
+        # At DCA from before UAL512 left: the points in the air pick AAL731.
+        pts = [p for p in flight_day("AAL731", wait=6000) ]
+        self.assertEqual(self.which(pts), ("DCA-ORD AAL731 20261030", []))
+
+    def test_no_points_in_the_air_and_several_fit(self):
+        self.assertEqual(self.which(flight_day("AAL731", air=False, wait=6000)), (None, ["UAL512", "AAL731"]))
+
+    def test_too_much_spare_time_is_a_guess(self):
+        self.assertEqual(self.which(flight_day("UAL512", air=False, wait=4 * 3600, drive=False)), (None, ["UAL512"]))
+
+    # -- whole runs
+
+    def test_flights_run(self):
+        write_recording("rec.csv", flight_day())
+        code, out, path = run_main(["--track", "rec.csv", "--flights", "--no-outlines"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Flight: DCA to ORD, between", out)
+        self.assertIn("It was DCA-ORD UAL512 20261030, 11:00 to 11:50.", out)
+        self.assertIn("Saved: DCA-ORD UAL512 20261030.kml", out)
+        self.assertNotIn("test-key", out)
+        text = open("DCA-ORD UAL512 20261030.kml", encoding="utf-8").read()
+        self.assertEqual(text.count("<gx:coord>"), 111, "every position, less the taxiing one")
+        g = read_kml(path)
+        self.assertTrue(g.contains(at(2, 3)), "the drive is still mapped")
+        self.assertEqual(self.fa.keys, {"test-key"})
+        self.assertEqual(len(self.fa.asked), 2, "one lookup and one track")
+        # Again: found, but not downloaded or saved twice.
+        code, out, _ = run_main(["--track", "rec.csv", "--flights", "--no-outlines"])
+        self.assertIn("already in the folder", out)
+        self.assertEqual(len(self.fa.asked), 3)
+        self.assertEqual([f for f in os.listdir(".") if f.startswith("DCA-")], ["DCA-ORD UAL512 20261030.kml"])
+
+    def test_the_roads_are_the_same_without_flights(self):
+        write_recording("rec.csv", flight_day())
+        _, out, a = run_main(["--track", "rec.csv", "--no-outlines"])
+        self.assertNotIn("Flight", out)
+        self.assertEqual(self.fa.asked, [])
+        write_recording("drive.csv", [p for p in flight_day() if p[0] < 3600])
+        _, _, b = run_main(["--track", "drive.csv", "--no-outlines"])
+        self.assertLess(read_kml(a).symmetric_difference(read_kml(b)).area / read_kml(b).area, 1e-6)
+
+    def test_only_a_flight(self):
+        write_recording("rec.csv", flight_day(drive=False, air=True))
+        code, out, path = run_main(["--track", "rec.csv", "--flights", "--travel-modes", "drive"])
+        self.assertEqual((code, path), (0, "DCA-ORD UAL512 20261030.kml"), out)
+        self.assertIn("No trips on the ground to map; 1 flight(s) saved.", out)
+
+    def test_landing_after_midnight(self):
+        # AAL2177 left DFW at 17:00 EDT on the 30th and landed at SFO at 20:40; shifted here so
+        # local midnight falls in the air, split into two recordings as the app does.
+        f = next(f for f in FA_FLIGHTS if f["ident"] == "AAL2177")
+        off = rf._t(f["actual_off"])
+        midnight = off + timedelta(minutes=90)
+        zone = timezone(timedelta(hours=24) - timedelta(hours=midnight.hour, minutes=midnight.minute))
+        pts = [(-1200 + 60 * i, FA_AIRPORTS["DFW"][1], FA_AIRPORTS["DFW"][2]) for i in range(15)]
+        pts += [(60 * i, *fly("DFW", "SFO", i / 220)[:2]) for i in range(221)]
+        pts += [(60 * (230 + i), FA_AIRPORTS["SFO"][1], FA_AIRPORTS["SFO"][2]) for i in range(5)]
+        os.makedirs("recs")
+        real = rt.local_date
+        rt.local_date = lambda t: t.astimezone(zone).date()
+        try:
+            day2 = rt.local_date(off + timedelta(hours=3))
+            day1 = day2 - timedelta(days=1)
+            write_recording(f"recs/{day1}_10-00-00.csv", [p for p in pts if p[0] < 5400], start=off)
+            write_recording(f"recs/{day2}_00-00-00.csv", [p for p in pts if p[0] >= 5400], start=off)
+            write_recording("both.csv", pts, start=off)
+            for track in (["--track", f"recs/{day2}_00-00-00.csv", "--recordings", "recs"], ["--track", "both.csv"]):
+                for day, found in ((day2, True), (day1, False)):
+                    out = run_main(track + ["--date", str(day), "--flights", "--line-only"])[1]
+                    self.assertEqual("Flight: DFW to SFO" in out, found, (track, day, out))
+        finally:
+            rt.local_date = real
+
+    def test_trouble_never_stops_the_roads(self):
+        write_recording("rec.csv", flight_day())
+        for fail, words in (([(401, {"title": "Invalid API key"})], "didn't accept the AeroAPI key"),
+                            ([(429, {})] * 3, "limit on lookups"),
+                            ([(500, {"detail": "oops"})], "HTTP 500: oops")):
+            self.fa.fail = list(fail)
+            code, out, path = run_main(["--track", "rec.csv", "--flights", "--no-outlines"])
+            self.assertEqual(code, 0, out)
+            self.assertIn("WARNING: couldn't look this flight up", out)
+            self.assertIn(words, out)
+        self.fa.fail = [(429, {})]
+        self.assertIn("Saved: DCA-ORD", run_main(["--track", "rec.csv", "--flights", "--no-outlines"])[1], "one 429 is waited out")
+
+    def test_no_key(self):
+        os.environ.pop("FLIGHTAWARE_API_KEY")
+        old, rf.HERE = rf.HERE, self.tmp
+        try:
+            write_recording("rec.csv", flight_day())
+            code, out, _ = run_main(["--track", "rec.csv", "--flights", "--no-outlines"])
+            self.assertEqual(code, 0, out)
+            self.assertIn("Flight: DCA to ORD", out)
+            self.assertIn("Flights need a FlightAware AeroAPI key", out)
+            self.assertEqual(run_main(["--flight", "UA512", "--date", "2026-10-30"])[0], 1)
+            with open("flightaware_key.txt", "w", encoding="utf-8") as fh:
+                fh.write("from-file\n")
+            self.assertEqual(run_main(["--flight", "UA512", "--date", "2026-10-30"])[0], 0)
+            self.assertEqual(self.fa.keys, {"from-file"})
+        finally:
+            rf.HERE = old
+
+    def test_one_flight_by_number(self):
+        code, out, path = run_main(["--flight", "UA 512", "--date", "2026-10-30"])
+        self.assertEqual((code, path), (0, "DCA-ORD UAL512 20261030.kml"), out)
+        code, out, path = run_main(["--flight", "ua512", "--date", "2026-10-30"])
+        self.assertEqual(path, "DCA-ORD UAL512 20261030_2.kml", "never replaced")
+        # 21:00 UTC on the 30th to 00:40 UTC on the 31st: the day it left DFW.
+        self.assertEqual(run_main(["--flight", "AA2177", "--date", "2026-10-30"])[2], "DFW-SFO AAL2177 20261030.kml")
+
+    def test_a_number_with_two_legs(self):
+        code, out, _ = run_main(["--flight", "WN528", "--date", "2026-10-29"])
+        self.assertEqual(code, 1)
+        self.assertIn("SWA528 flew 2 legs on 2026-10-29", out)
+        self.assertIn("--flight SWA528 --date 2026-10-29 --from DCA --to ORD", out)
+        code, out, path = run_main(["--flight", "WN528", "--date", "2026-10-29", "--from", "dca"])
+        self.assertEqual((code, path), (0, "DCA-ORD SWA528 20261029.kml"), out)
+
+    def test_one_flight_that_cant_be_saved(self):
+        for argv, words in ((["UA99", "2026-10-31"], "hasn't landed yet"),
+                            (["UA512", "2026-10-15"], "too long ago"),
+                            (["UA512", "2026-11-05"], "hasn't happened yet"),
+                            (["UA7", "2026-10-30"], "has no flight UAL7"),
+                            (["UA512", "2026-10-29"], "it has DCA-ORD on 2026-10-30")):
+            code, out, _ = run_main(["--flight", argv[0], "--date", argv[1]])
+            self.assertEqual(code, 1, out)
+            self.assertIn(words, out)
+        self.assertEqual(run_main(["--flight", "UA512"])[0], 2)
+        self.assertEqual(run_main(["--flight", "UA512", "--date", "2026-10"])[0], 2)
+        self.assertEqual(run_main(["--road", "Main St", "--state", "DC", "--flights"])[0], 2)
+
+    def test_batch(self):
+        write_recording("rec.csv", flight_day("AAL731"))
+        with open("b.csv", "w", encoding="utf-8") as fh:
+            fh.write("track,flight,date,flights,outlines\n,UA512,2026-10-30,,\nrec.csv,,,yes,no\n")
+        code, out, _ = run_main(["--batch", "b.csv"])
+        self.assertEqual(code, 0, out)
+        self.assertTrue({"DCA-ORD UAL512 20261030.kml", "DCA-ORD AAL731 20261030.kml"} <= set(os.listdir(".")))
 
 
 class UIServerTests(unittest.TestCase):
@@ -1947,6 +2316,29 @@ class UIServerTests(unittest.TestCase):
         code, d = self.j("/api/settings", {"overpass_url": "ftp://nope"})
         self.assertEqual(code, 400)
         self.j("/api/settings", {"out_dir": self.out})
+
+    def test_flights_and_the_key(self):
+        old, rf.HERE = rf.HERE, self.tmp
+        env = os.environ.pop("FLIGHTAWARE_API_KEY", None)
+        try:
+            self.assertEqual(self.j("/api/info")[1]["flight_key"], "")
+            code, i = self.j("/api/settings", {"flightaware_key": " abc123 "})
+            self.assertEqual((code, i["flight_key"]), (200, "file"))
+            self.assertNotIn("abc123", json.dumps(i), "the key never goes back to the page")
+            self.assertEqual(rf.api_key(), "abc123")
+            self.assertEqual(self.j("/api/settings", {"flightaware_key": "two words"})[0], 400)
+            self.assertEqual(self.j("/api/settings", {"overpass_url": ""})[1]["flight_key"], "file", "left alone")
+            self.assertEqual(self.j("/api/settings", {"flightaware_key": ""})[1]["flight_key"], "")
+        finally:
+            rf.HERE = old
+            if env is not None:
+                os.environ["FLIGHTAWARE_API_KEY"] = env
+        code, job = self.j("/api/run", {"argv": ["--flight", "UA 512", "--date", "2026-10-30"], "label": "Flight UA 512"})
+        self.assertEqual(code, 200, job)
+        done = self.wait(job["id"])
+        self.assertEqual(done["status"], "done", done)
+        self.assertEqual([o["name"] for o in done["outputs"]], ["DCA-ORD UAL512 20261030.kml"])
+        self.assertIn(b"<gx:coord>", self.call("/api/file?name=" + urllib.parse.quote(done["outputs"][0]["name"]))[1])
 
 
 if __name__ == "__main__":

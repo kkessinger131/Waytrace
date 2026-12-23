@@ -280,9 +280,11 @@ extension Tracks {
 
     /// read_points: read files and keep the dates asked for (points in file order). With
     /// recordings, those with points on these dates are read too, and where one covers the
-    /// time its points are used instead of the other files'.
+    /// time its points are used instead of the other files'. With `eve`, the result's `eve` holds
+    /// the points of the day before the first date (a flight that landed after midnight started
+    /// then).
     static func readPoints(_ files: [(path: String, data: Data)], dateSpec: String?, maxDaysWithoutDate: Int = 31,
-                           recordings: RecordingSource? = nil, log: (String) -> Void) throws -> Read {
+                           recordings: RecordingSource? = nil, eve: Bool = false, log: (String) -> Void) throws -> Read {
         var points: [TrackPoint] = [], activities: [Activity] = [], visits: [Visit] = []
         for f in files {
             let (r, kind) = try readTrackFile(f.data, path: f.path)
@@ -293,6 +295,9 @@ extension Tracks {
         }
         points = localize(points, activities, visits)
         let rng = try parseDateSpec(dateSpec)
+        let eveDay = eve ? rng?.first.map { $0.adding(days: -1) } : nil
+        var before = eveDay == nil ? [] : points.filter { $0.t?.localDate == eveDay }
+        var beforeRecorded: [TrackPoint] = []
 
         if let recordings {
             var first: DayDate?, last: DayDate?
@@ -310,7 +315,9 @@ extension Tracks {
                     lines.append("  Note: \(name) isn't a Waytrace recording; skipped.")
                     continue
                 }
-                let pts = localize(r.points, activities, visits).filter { p in
+                let all = localize(r.points, activities, visits)
+                if let eveDay { beforeRecorded += all.filter { $0.t!.localDate == eveDay } }
+                let pts = all.filter { p in
                     let d = p.t!.localDate
                     return (first.map { d >= $0 } ?? true) && (last.map { d <= $0 } ?? true)
                 }
@@ -335,6 +342,15 @@ extension Tracks {
                     + "\(points.count - kept.count) point(s) from the other files in that time left out.")
             }
             points = kept + recorded
+            if let eveDay {
+                let seen = Set(recFiles.map(\.path))
+                for f in try recordings(eveDay, eveDay).files where !seen.contains(f.path) {
+                    guard let (r, kind) = try? readTrackFile(f.data, path: f.path), kind == "Waytrace recording" else { continue }
+                    beforeRecorded += localize(r.points, activities, visits).filter { $0.t!.localDate == eveDay }
+                }
+                let eveSpans = covered(beforeRecorded)
+                before = before.filter { p in !eveSpans.contains { $0.0 <= p.t! && p.t! <= $0.1 } }
+            }
         }
 
         let timed = points.compactMap(\.t)
@@ -356,7 +372,7 @@ extension Tracks {
                 return (rng.first.map { d >= $0 } ?? true) && (rng.last.map { d <= $0 } ?? true)
             }
         }
-        return Read(points: points, activities: activities, visits: visits)
+        return Read(points: points, activities: activities, visits: visits, eve: before + beforeRecorded)
     }
 
     /// trips_from_points: split points (from readPoints) into trips of the travel modes asked for.

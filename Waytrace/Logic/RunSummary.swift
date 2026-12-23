@@ -28,6 +28,10 @@ enum RunSummary {
                 if !problems.contains(where: { $0.hasPrefix("some map data") }) {
                     problems.append("some map data couldn't be downloaded")
                 }
+            } else if t.contains("WARNING: couldn't look this flight up") {
+                problems.append("a flight couldn't be looked up")
+            } else if t.contains("flight(s) could be it") {
+                problems.append("more than one flight fits, so pick one")
             } else if t.contains("WARNING: some TIGER/Line data couldn't be downloaded") {
                 problems.append("some TIGER/Line data couldn't be downloaded")
             }

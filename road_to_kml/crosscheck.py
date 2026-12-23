@@ -8,6 +8,8 @@ Nominatim / Census servers from test_road_to_kml.py, and saves what it made:
     OUT_DIR/manifest.json        one entry per job: name, argv, exit code, output name
     OUT_DIR/<name>.kml           the KML road_to_kml.py wrote
     OUT_DIR/<name>_line.kml      the line KML, for jobs with --line or --line-only
+    OUT_DIR/<name>-<n>.kml       the flight paths it saved, for jobs with --flights or --flight
+    OUT_DIR/flightaware.json     every answer the stand-in for FlightAware gave, by URL
     OUT_DIR/inputs/...           GPS files (and the recordings folder) the --track jobs read
 
 RoadKit's CrossCheckTests (the Swift port, in the Waytrace app) then runs the
@@ -79,6 +81,34 @@ def against_one_way(path):
     T.write_recording(path, pts, start=T.T_DAY + timedelta(hours=7))
 
 
+def flight_window(path):
+    """A drive, waiting at DCA, a flight to ORD with points recorded in the air, and ORD."""
+    T.write_recording(path, T.flight_day("UAL512"))
+
+
+def flight_off(path):
+    """The same with the phone off in the air, at DCA so long that two flights fit."""
+    T.write_recording(path, T.flight_day("AAL731", air=False, wait=6000))
+
+
+def flight_early(path):
+    """At DCA just as long, but with points in the air, which settle it."""
+    T.write_recording(path, T.flight_day("AAL731", wait=6000))
+
+
+def redeye(path):
+    """A flight that leaves DFW at 23:00 (EDT) on the 29th and lands at SFO on the 30th."""
+    f = next(f for f in T.FA_FLIGHTS if f["ident"] == "UAL88")
+    off, n = T.rf._t(f["actual_off"]), 220
+    pts = [(off - timedelta(minutes=20 - i), *T.FA_AIRPORTS["DFW"][1:3]) for i in range(15)]
+    pts += [(off + timedelta(minutes=i), *T.fly("DFW", "SFO", i / n)[:2]) for i in range(n + 1)]
+    pts += [(off + timedelta(minutes=n + 10 + i), *T.FA_AIRPORTS["SFO"][1:3]) for i in range(5)]
+    locs = [{"latitudeE7": round(lat * 1e7), "longitudeE7": round(lon * 1e7), "accuracy": 10,
+             "timestamp": t.astimezone(T.T_DAY.tzinfo).isoformat(timespec="milliseconds")} for t, lat, lon in pts]
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"locations": locs}, fh)
+
+
 def photos(path):
     """A photo list like Waytrace's, for the Timeline drive above: one on the route
     (used for matching and on the line), one with no location (placed on the line by
@@ -138,6 +168,13 @@ JOBS = [
     ("recording_kmls", ["--track", "Timeline.json", "--date", "2026-10-30", "--recordings", "kmlrecs", "--line"],
      "Timeline.json;kmlrecs"),
     ("against_one_way", ["--track", "wrongway.csv", "--no-outlines"], "wrongway.csv"),
+    ("flights", ["--track", "flight.csv", "--flights", "--no-outlines"], "flight.csv"),
+    ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
+    ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
+    ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
+    ("flight_number", ["--flight", "aa 2177", "--date", "2026-10-30"], None),
+    ("flight_legs", ["--flight", "WN528", "--date", "2026-10-29"], None),
+    ("flight_leg", ["--flight", "WN528", "--date", "2026-10-29", "--to", "ORD"], None),
     ("recording_kml_track", ["--track", "kmlrecs/2026-10-30_09-01-00.kml", "--line-only", "--output", "k.kml"],
      "kmlrecs"),
 ]
@@ -171,7 +208,14 @@ def recording_kmls(path):
 
 
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
-          "kmlrecs": recording_kmls, "wrongway.csv": against_one_way}
+          "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
+          "flight.csv": flight_window, "off.csv": flight_off, "early.csv": flight_early, "redeye.json": redeye}
+
+
+def flight_log(text):
+    """The log's lines about flights (both versions word them the same)."""
+    keep = ("  Flight", "  It was", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
+    return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} ", x))]
 
 
 def main(out_dir):
@@ -180,6 +224,7 @@ def main(out_dir):
     for name, make in MAKERS.items():
         make(os.path.join(out_dir, "inputs", name))
     T.install_fakes()
+    fake = T.install_flightaware()
     manifest, old = [], os.getcwd()
     for name, argv, needs in JOBS:
         work = tempfile.mkdtemp(prefix=f"xc_{name}_")
@@ -195,6 +240,11 @@ def main(out_dir):
             line = next((m for m in re.findall(r"Saved: (\S+)", text) if m.endswith("_line.kml")
                          or "--line-only" in argv), None)
             entry = {"name": name, "argv": argv, "input": needs, "code": code, "output": result, "line": line}
+            if any(a.startswith("--flight") for a in argv):
+                saved = re.findall(r"Saved: (\w{3}-\w{3} .*\.kml)", text)
+                for n, f in enumerate(saved, 1):
+                    shutil.copy(f, os.path.join(out_dir, f"{name}-{n}.kml"))
+                entry.update(flights=saved, flightLog=flight_log(text))
             if code == 0 and result:
                 shutil.copy(result, os.path.join(out_dir, f"{name}.kml"))
             if code == 0 and line:
@@ -208,6 +258,8 @@ def main(out_dir):
             shutil.rmtree(work, ignore_errors=True)
     with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8") as fh:
         json.dump(manifest, fh, indent=1)
+    with open(os.path.join(out_dir, "flightaware.json"), "w", encoding="utf-8") as fh:
+        json.dump(fake.replies, fh, indent=1)
 
 
 if __name__ == "__main__":

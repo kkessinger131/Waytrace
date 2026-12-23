@@ -57,6 +57,8 @@ public struct Services {
     public var cityAreaID: (_ city: String, _ state: String) throws -> Int64
     /// GET a URL (OSM API way/relation XML).
     public var fetchURL: (_ url: String) throws -> Data
+    /// GET from FlightAware's AeroAPI with the user's key: the status and body.
+    public var flightAware: (_ url: String, _ key: String) throws -> (Int, Data)
 
     public static func live(http: HTTPClient) -> Services {
         Services(
@@ -75,6 +77,10 @@ public struct Services {
                 let r = try http.get(url, headers: ["Accept": "application/xml"], timeout: 60)
                 guard r.status == 200 else { throw NetError.http(r.status, HTTPClient.reason(r.status)) }
                 return r.data
+            },
+            flightAware: { url, key in
+                let r = try http.get(url, headers: ["x-apikey": key, "Accept": "application/json"], timeout: 60)
+                return (r.status, r.data)
             }
         )
     }
@@ -88,6 +94,8 @@ public final class RoadToKML: @unchecked Sendable {
     public var outputDirectory: URL
     /// OVERPASS_URL: one server to use instead of the built-in list.
     public var overpassURL = ""
+    /// The user's FlightAware AeroAPI key, for --flight and --flights. Never logged.
+    public var flightAwareKey = ""
     /// Where overpass_mirror_stats.txt is kept.
     public var mirrorStats: MirrorStats
     public var log: RunLog
@@ -116,6 +124,12 @@ public final class RoadToKML: @unchecked Sendable {
     public internal(set) var outputs: [String] = []
     /// The last line KML written (--line, --line-only), for the app's map.
     public internal(set) var lastLineOutput: String?
+    /// The flight paths written during the current run (they're in `outputs` too).
+    public internal(set) var flightOutputs: [String] = []
+    /// Flights that could be one you took, when the run couldn't tell which.
+    public internal(set) var flightChoices: [FlightChoice] = []
+    /// What went wrong with the last flight that couldn't be saved, for the app's notes.
+    public internal(set) var flightTrouble: String?
     /// The trips read by the last --track run (for the app's map).
     public internal(set) var lastTrips: [Trip] = []
 

@@ -21,7 +21,7 @@ struct LogLine: Identifiable, Hashable {
 }
 
 /// A road surface ready for MapKit: polygons (with holes) and pins for junctions left round;
-/// for a line file (--line), its lines and photos.
+/// for a line file (--line), its lines and photos; for a flight, its path.
 struct MapSurface: Sendable {
     struct Polygon: Sendable { let exterior: [CLLocationCoordinate2D]; let holes: [[CLLocationCoordinate2D]] }
     struct Pin: Identifiable, Sendable {
@@ -106,6 +106,12 @@ struct MapSurface: Sendable {
             if el.local == "LineString", let c = el.iter().first(where: { $0.local == "coordinates" }) {
                 let line = coords(c.text)
                 if line.count >= 2 { lines.append(line) }
+            } else if el.local == "Track" {              // a flight's gx:Track
+                let line = el.children.filter { $0.local == "coord" }.compactMap { c -> CLLocationCoordinate2D? in
+                    let p = c.text.split(separator: " ").compactMap { Double($0) }
+                    return p.count >= 2 ? CLLocationCoordinate2D(latitude: p[1], longitude: p[0]) : nil
+                }
+                if line.count >= 2 { lines.append(line) }
             } else if el.local == "Polygon" {
                 guard let outer = ring(el.children.first { $0.local == "outerBoundaryIs" }), outer.count >= 3 else { continue }
                 let holes = el.children.filter { $0.local == "innerBoundaryIs" }.compactMap { ring($0) }
@@ -151,6 +157,11 @@ final class RoadJob: ObservableObject, Identifiable {
     @Published var outputs: [URL] = []
     @Published var surface = MapSurface()
     @Published var errorLine: String?
+    /// The flight paths among `outputs`, the flights to pick from when the run couldn't tell
+    /// which one you took, and why the last one that wasn't saved wasn't.
+    @Published var flights: [String] = []
+    @Published var flightChoices: [FlightChoice] = []
+    var flightTrouble: String?
 
     init(label: String, argv: [String]) {
         self.label = label
@@ -181,6 +192,8 @@ final class RoadJobs: ObservableObject {
     @Published var overpassURL: String {
         didSet { UserDefaults.standard.set(overpassURL, forKey: "roads.overpassURL") }
     }
+    /// Is there a FlightAware key? (The key itself stays in the Keychain.)
+    @Published var hasFlightKey = !FlightKey.load().isEmpty
 
     private var engine: RoadToKML?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -311,6 +324,7 @@ final class RoadJobs: ObservableObject {
         let http = HTTPClient()
         let engine = RoadToKML(services: .live(http: http), outputDirectory: outputDirectory, mirrorStatsPath: statsURL)
         engine.overpassURL = overpassURL.trimmingCharacters(in: .whitespaces)
+        engine.flightAwareKey = FlightKey.load()
         http.isCancelled = { [weak engine] in engine?.cancelled ?? true }
         let pending = self.pending
         pending.reset()
@@ -349,9 +363,18 @@ final class RoadJobs: ObservableObject {
                 let u = line.hasPrefix("/") ? URL(fileURLWithPath: line) : outDir.appendingPathComponent(line)
                 if let data = try? Data(contentsOf: u), let s = try? MapSurface(kml: data) { surface.merge(s) }
             }
-            let outputs = engine.outputs
+            let outputs = engine.outputs, flights = engine.flightOutputs
+            let choices = engine.flightChoices, trouble = engine.flightTrouble
+            if surface.isEmpty {                         // only flights: show those
+                for f in flights {
+                    if let data = try? Data(contentsOf: outDir.appendingPathComponent(f)), let s = try? MapSurface(kml: data) { surface.merge(s) }
+                }
+            }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { RoadJobs.shared.finish(job, result, surface, outputs) }
+                MainActor.assumeIsolated {
+                    (job.flights, job.flightChoices, job.flightTrouble) = (flights, choices, trouble)
+                    RoadJobs.shared.finish(job, result, surface, outputs)
+                }
             }
         }
         thread.stackSize = 16 << 20

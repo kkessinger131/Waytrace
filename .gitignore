@@ -14,3 +14,6 @@ RoadKit/Package.resolved
 # Python
 __pycache__/
 *.pyc
+
+# A FlightAware key (never commit one: this repo is public)
+flightaware_key.txt

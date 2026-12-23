@@ -238,6 +238,10 @@ help find the roads: each one with a location, taken during a trip, is one more
 point of that trip for the map matching, if it fits where the trip went at the
 time (see Roads below).
 
+With **Find my flights** on (Roads › GPS history, on by default), a flight you
+took that day is saved as its own KML too, beside the road map (see Roads
+below). A flight that lands after midnight is found on the day it landed.
+
 A run keeps going when you switch to another app: while it works, location
 updates at cell-tower accuracy (no GPS) keep Waytrace running, and the engine
 paces itself in the background so iOS doesn't stop it for using too much CPU.
@@ -362,7 +366,7 @@ county downloads including alternate names, aliases, intersection fill and
 trimming, ramps, pavement outlines, `--from`/`--to` stretches, GPS-history map
 matching and batches. It needs a network connection for the map data.
 
-- **GPS history**, **Road**, **OSM way** and **Batch** are the same forms, in the
+- **GPS history**, **Flight**, **Road**, **OSM way** and **Batch** are the same forms, in the
   same order, as the browser UI, with the same options. The pin buttons pick a `--from`/`--to`
   point on a map.
 - **GPS history** takes Waytrace recordings (**Add a recording**) and any file
@@ -402,6 +406,25 @@ matching and batches. It needs a network connection for the map data.
   Stops are included, as in a recording; the line breaks where 30 minutes or
   more passed and you moved over 1 km. So a Google Timeline day gets the same
   kind of line file as a Waytrace recording.
+- **Find my flights** (GPS history › Flights, on by default) finds each flight in
+  those dates' points, works out which one it was and saves its path as its own
+  KML (`--flights`), such as `IAH-DCA UAL2311 20250604.kml`: one track of
+  longitude, latitude and altitude, with no times. A flight is a hop of 80 km or
+  more between two airports, with points in the air or a break of 20 minutes or
+  more (phone off). Waytrace looks up the nonstop flights between those
+  airports and keeps the ones that took off and landed when you did; points
+  recorded in the air must also lie along the flight's path. If exactly one
+  fits, it's saved; if several do, the run lists them and you tap the right
+  one. Points in the air never go into the road matching.
+- **Flight** does the same for one flight by its number and the day it left
+  (`--flight`).
+- **The FlightAware key:** flights come from FlightAware's AeroAPI, which needs
+  your own key and goes back 10 days. Get one at
+  [flightaware.com/commercial/aeroapi](https://www.flightaware.com/commercial/aeroapi/)
+  (the Personal plan; a flight costs a few cents of its free $5 a month) and
+  paste it in Roads › Settings (the gear). It's kept in the iPhone's Keychain:
+  not in backups, exports or logs, and sent only to FlightAware. Without a key,
+  the log notes the flight and the roads are mapped as usual.
 - **Map roads traveled** on a recording's page runs GPS history on that
   recording alone, with the GPS history tab's source and surface options.
 - **Run** shows the live log (cancel any time), the result on a map (Streets
@@ -412,7 +435,7 @@ matching and batches. It needs a network connection for the map data.
 - **Same run from a terminal** shows the matching `python road_to_kml.py ...`
   command, so a run can be repeated on the computer. Batches save and open as
   the same CSV files the script reads.
-- **Settings** has the Overpass server override and the mirror tally.
+- **Settings** has the FlightAware key, the Overpass server override and the mirror tally.
 - **Nothing is overwritten.** If the output file already exists in the
   folder, `_2`, `_3`… is added and the log says so, as in road_to_kml.py.
   Names are kept to 120 characters (Windows allows 255, and paths 260 with
@@ -428,11 +451,11 @@ Every GitHub build runs:
 - **road_to_kml.py's own tests** (`road_to_kml/test_road_to_kml.py`, offline).
 - **RoadKit's tests** (`cd RoadKit && swift test`): the port of
   test_road_to_kml.py with the same synthetic DC street grid and fakes.
-- **The cross-check**: `road_to_kml/crosscheck.py` runs 17 jobs through the
+- **The cross-check**: `road_to_kml/crosscheck.py` runs 32 jobs through the
   Python script (named roads, outlines, ramps, clips, TIGER/Line, Timeline and
-  Waytrace-recording tracks), and `CrossCheckTests` runs the same jobs through
+  Waytrace-recording tracks, flights with stand-in FlightAware answers), and `CrossCheckTests` runs the same jobs through
   the Swift port and checks both draw the same road surface, file name and
-  exit code.
+  exit code, and write the same flight files.
 - **Alias parity**: about 27,000 road names expanded by road_aliases.py
   (recomputed with the current script by `make_alias_fixture.py`) must come
   out the same in Swift.
@@ -470,9 +493,9 @@ stay in step.
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
 | `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings |
-| `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), screens (`RoadsView`, `RunView`) |
-| `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
+| `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
+| `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid and offline fakes; the cross-check and alias parity tests |
 | `WaytraceTests/` | The app's tests (run on a simulator) |
-| `road_to_kml/` | Copies of the Python scripts, for the cross-check |
+| `road_to_kml/` | Copies of the Python scripts, for the cross-check, and `make_airports.py`, which makes the airport list for both versions (`road_airports.py`, `Data/Airports.swift`) from OurAirports' public-domain data |
 | `Waytrace/Assets.xcassets`, `Design/` | The app icon (default, dark and tinted), and `make_icon.py`, which draws it and `AppIcon.svg` |

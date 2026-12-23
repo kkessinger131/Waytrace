@@ -131,6 +131,7 @@ struct RunView: View {
                         .padding(.vertical, 8)
                     }
                 }
+                if !job.flightChoices.isEmpty { choices }
                 LogView(lines: job.lines)
             }
             .navigationTitle(job.label)
@@ -153,6 +154,30 @@ struct RunView: View {
             .onAppear(perform: buildShape)
             .onChange(of: job.status) { _, _ in buildShape() }
         }
+    }
+
+    /// The flights it could have been: tap the right one to save its path.
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Which flight were you on?").font(.subheadline.weight(.semibold))
+            ForEach(job.flightChoices, id: \.self) { c in
+                Button {
+                    jobs.run(c.argv, label: "Flight \(c.ident)")
+                } label: {
+                    HStack {
+                        Text(c.ident).fontWeight(.semibold)
+                        Text("\(c.origin) to \(c.dest), \(c.times)")
+                        Spacer()
+                    }
+                    .font(.callout)
+                }
+                .buttonStyle(.bordered)
+                .disabled(jobs.isRunning)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
     }
 
     private func buildShape() {
@@ -454,16 +479,32 @@ struct PointPicker: View {
     }
 }
 
-/// Overpass server, the mirror tally and what's built in.
+/// FlightAware key, Overpass server, the mirror tally and what's built in.
 struct RoadSettingsView: View {
     @ObservedObject private var jobs = RoadJobs.shared
     @Environment(\.dismiss) private var dismiss
     @State private var draft = ""
     @State private var invalid = false
+    @State private var key = ""
+    @State private var keyProblem = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    SecureField("AeroAPI key", text: $key)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if keyProblem { Text("The key couldn't be saved in this iPhone's Keychain.").foregroundStyle(.red) }
+                    if let url = URL(string: "https://www.flightaware.com/commercial/aeroapi/") {
+                        Link("Get a key from FlightAware", destination: url)
+                    }
+                } header: {
+                    Text("FlightAware")
+                } footer: {
+                    Text("For flights: choose the Personal plan, then create a key in AeroAPI's portal and paste it here. A flight costs a few cents of the plan's free $5 a month. The key is kept in this iPhone's Keychain and sent only to FlightAware.")
+                }
+
                 Section {
                     TextField("Built-in list of public servers", text: $draft)
                         .keyboardType(.URL)
@@ -512,11 +553,16 @@ struct RoadSettingsView: View {
                     Button("Save") {
                         guard RoadJobs.validOverpassURL(draft) else { invalid = true; return }
                         jobs.overpassURL = draft.trimmingCharacters(in: .whitespaces)
+                        guard FlightKey.save(key) else { keyProblem = true; return }
+                        jobs.hasFlightKey = !FlightKey.load().isEmpty
                         dismiss()
                     }
                 }
             }
-            .onAppear { draft = jobs.overpassURL }
+            .onAppear {
+                draft = jobs.overpassURL
+                key = FlightKey.load()
+            }
         }
     }
 }

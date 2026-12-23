@@ -21,6 +21,8 @@ public struct Options: Equatable {
     public var recordings: [String]?
     public var line = false
     public var lineOnly = false
+    public var flights = false
+    public var flight = ""
     public var output = ""
     public var notes = ""
     public var lanes = 0
@@ -62,11 +64,13 @@ public enum OptionParser {
         Spec(flag: "--from", kind: .value, metavar: "CLIP_FROM", help: "Start of the stretch to keep: a cross street (\"Calvert St NW\") or \"lat,lon\". Use with --to."),
         Spec(flag: "--to", kind: .value, metavar: "CLIP_TO", help: "End of the stretch to keep: a cross street or \"lat,lon\". Use with --from."),
         Spec(flag: "--track", kind: .plus, metavar: "FILE", help: "Map GPS history instead of a named road: Google Maps Timeline exports (Timeline.json / location-history.json, Takeout Records.json or Semantic Location History files), GPX, KML or GeoJSON tracks."),
-        Spec(flag: "--date", kind: .value, metavar: "DATE", help: "With --track: day(s) to map — 2026-10-30, 2026-10, 2026-10-01..2026-10-31, or all."),
+        Spec(flag: "--date", kind: .value, metavar: "DATE", help: "With --track: day(s) to map — 2026-10-30, 2026-10, 2026-10-01..2026-10-31, or all. With --flight: the day it left."),
         Spec(flag: "--photos", kind: .plus, metavar: "PATH", help: "With --track: photos to use. Folders (with their subfolders) or files: JPEG, HEIC, PNG or TIFF photos, read for the time and place they were taken (needs: pip install exifread), or a photo list CSV as Waytrace writes. A photo taken during a trip adds a point to it; with --line, photos are also placed on the line."),
         Spec(flag: "--recordings", kind: .plus, metavar: "PATH", help: "With --track: Waytrace recordings to use too: folders of them (such as the backup's Recordings folder) or recording files (.csv, or a recording's .kml). The ones that overlap the dates are read, and where a recording covers the time, its points are used instead of the other files'."),
         Spec(flag: "--line", kind: .storeTrue, metavar: "", help: "With --track: also save every point (and photo) as a line KML, like a Waytrace recording's: <output>_line.kml"),
         Spec(flag: "--line-only", kind: .storeTrue, metavar: "", help: "With --track: only save the line KML (no map downloads, no road surface)"),
+        Spec(flag: "--flights", kind: .storeTrue, metavar: "", help: "With --track: also find the flights in the GPS history (a hop between two airports), look up which ones they were on FlightAware, and save each one's path as its own KML. Needs a FlightAware AeroAPI key; goes back 10 days."),
+        Spec(flag: "--flight", kind: .value, metavar: "NUMBER", help: "Save one flight's path from FlightAware, e.g. --flight \"UA 2311\" --date 2026-12-22. If it flew several legs that day, say which with --from and --to (airport codes). Needs a FlightAware AeroAPI key; goes back 10 days."),
         Spec(flag: "--travel-modes", kind: .value, metavar: "TRAVEL_MODES", help: "With --track: which trips to map (drive, walk, bike, other = mode unknown). Flights, trains and ferries are always skipped. Default: all four."),
         Spec(flag: "--output", kind: .value, metavar: "OUTPUT", help: "Output .kml filename (default: auto-generated, ending in _osm, _tiger or _osm_tiger). An existing file is never replaced: _2, _3, ... is added instead"),
         Spec(flag: "--notes", kind: .value, metavar: "NOTES", help: "Text added to the KML description"),
@@ -164,6 +168,7 @@ public enum OptionParser {
                 case "--to": o.clipTo = v
                 case "--date": o.date = v
                 case "--travel-modes": o.travelModes = v
+                case "--flight": o.flight = v
                 case "--output": o.output = v
                 case "--notes": o.notes = v
                 case "--batch": o.batch = v
@@ -199,6 +204,7 @@ public enum OptionParser {
                 case "--list-aliases": o.listAliases = true
                 case "--line": o.line = true
                 case "--line-only": o.lineOnly = true
+                case "--flights": o.flights = true
                 default: break
                 }
             }
@@ -208,7 +214,7 @@ public enum OptionParser {
     }
 
     public static let usage = "usage: road_to_kml.py [-h] [--road ROAD] [--state STATE] [--city CITY] [--county COUNTY] "
-        + "[--from CLIP_FROM] [--to CLIP_TO] [--track FILE [FILE ...]] [--date DATE] [--photos PATH [PATH ...]] [--recordings PATH [PATH ...]] [--line] [--line-only] "
+        + "[--from CLIP_FROM] [--to CLIP_TO] [--track FILE [FILE ...]] [--date DATE] [--photos PATH [PATH ...]] [--recordings PATH [PATH ...]] [--line] [--line-only] [--flights] [--flight NUMBER] "
         + "[--travel-modes TRAVEL_MODES] "
         + "[--output OUTPUT] [--notes NOTES] [--lanes LANES] [--leftwidth LEFTWIDTH] [--rightwidth RIGHTWIDTH] "
         + "[--junctions | --no-junctions] [--ramps] [--outlines [{on,off,both}]] [--no-outlines] [--wait] "

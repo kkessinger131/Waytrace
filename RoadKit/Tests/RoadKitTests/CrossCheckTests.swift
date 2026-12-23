@@ -16,6 +16,19 @@ final class CrossCheckTests: EngineTestCase {
         let output: String?
         /// The line KML (--line, --line-only), compared word for word.
         let line: String?
+        /// The flight paths saved (--flights, --flight) and the log's lines about them, compared
+        /// word for word.
+        let flights: [String]?
+        let flightLog: [String]?
+    }
+
+    /// crosscheck.py's flight_log
+    static func flightLog(_ text: String) -> [String] {
+        let keep = ["  Flight", "  It was", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: "]
+        return text.components(separatedBy: "\n").filter { x in
+            keep.contains { x.hasPrefix($0) }
+                && (x.lowercased().contains(" fli") || x.range(of: "[A-Z]{3}-[A-Z]{3} ", options: .regularExpression) != nil)
+        }
     }
 
     func testSameRoadSurfaceAsPython() throws {
@@ -34,10 +47,37 @@ final class CrossCheckTests: EngineTestCase {
                 try FileManager.default.copyItem(at: base.appendingPathComponent("inputs").appendingPathComponent(input),
                                                   to: path(input))
             }
+            if job.flights != nil {
+                // The answers Python's stand-in for FlightAware gave, by URL.
+                let data = try Data(contentsOf: base.appendingPathComponent("flightaware.json"))
+                let replies = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [Any]])
+                engine.today = { Date(timeIntervalSince1970: 1_793_448_000) }      // 2026-10-31 12:00 UTC
+                engine.flightAwareKey = "test-key"
+                engine.services.flightAware = { url, _ in
+                    guard let r = replies[url], let status = r[0] as? Int, let body = r[1] as? String else {
+                        XCTFail("\(job.name): Python never asked for \(url)")
+                        return (404, Data())
+                    }
+                    return (status, Data(body.utf8))
+                }
+            }
             let (code, log, out) = runMain(job.argv)
             XCTAssertEqual(code, job.code, "\(job.name): exit code\n\(log)")
             XCTAssertEqual(out, job.output, "\(job.name): output file name")
-            guard job.code == 0, code == 0, let out else { continue }
+            if let flights = job.flights {
+                XCTAssertEqual(engine.flightOutputs, flights, "\(job.name): flights saved")
+                XCTAssertEqual(Self.flightLog(log), job.flightLog ?? [], "\(job.name): the log about flights")
+                var same = true
+                for (n, f) in flights.enumerated() where FileManager.default.fileExists(atPath: path(f).path) {
+                    let swift = try String(contentsOf: path(f), encoding: .utf8)
+                    let python = try String(contentsOf: base.appendingPathComponent("\(job.name)-\(n + 1).kml"), encoding: .utf8)
+                    XCTAssertEqual(swift, python, "\(job.name): \(f) differs from Python's")
+                    same = same && swift == python
+                }
+                report.append(job.name.padding(toLength: 16, withPad: " ", startingAt: 0)
+                              + " \(flights.count) flight path(s) " + (same ? "identical" : "DIFFER"))
+            }
+            guard job.code == 0, code == 0, let out, !job.argv.contains("--flight") else { continue }
             if let line = job.line {
                 let swiftLine = try String(contentsOf: path(line), encoding: .utf8)
                 let pythonLine = try String(contentsOf: base.appendingPathComponent("\(job.name)_line.kml"), encoding: .utf8)

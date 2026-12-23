@@ -155,6 +155,8 @@ public enum Tracks {
         var points: [TrackPoint] = []
         var activities: [Activity] = []
         var visits: [Visit] = []
+        /// The day before's points, when asked for (see readPoints).
+        var eve: [TrackPoint] = []
 
         mutating func add(_ t: Stamp?, _ ll: LatLon?, acc: Double? = nil, mode: String? = nil, seg: String = "timeline") {
             if let ll { points.append(TrackPoint(t, ll.lat, ll.lon, acc, mode, seg)) }

@@ -207,6 +207,19 @@ final class RunSummaryTests: XCTestCase {
         XCTAssertTrue(t.hasProblems)
     }
 
+    func testFlights() {
+        let saved = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
+                                    log: ["  Saved: DCA-ORD UAL512 20261030.kml", "  Saved: roads.kml"],
+                                    outputs: ["/x/DCA-ORD UAL512 20261030.kml", "/x/roads.kml"])
+        XCTAssertFalse(saved.hasProblems)
+        let two = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
+                                  log: ["  Note: 2 flight(s) could be it, and your points don't settle which. Save the right one with:"], outputs: ["a.kml"])
+        XCTAssertTrue(two.body.hasSuffix("Problems: more than one flight fits, so pick one."), two.body)
+        let none = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
+                                   log: ["  WARNING: couldn't look this flight up: FlightAware said no."], outputs: ["a.kml"])
+        XCTAssertTrue(none.body.hasSuffix("Problems: a flight couldn't be looked up."), none.body)
+    }
+
     func testBatchWithFailures() {
         let t = RunSummary.make(label: "Batch: 3 rows", outcome: .failed, error: "ERROR: State not recognised: 'Atlantis'.",
                                 log: ["  Row 2    OK      ...", "", "  2 succeeded, 1 failed."], outputs: ["a.kml", "c.kml"])

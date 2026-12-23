@@ -3,7 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 import RoadKit
 
-/// The Road to KML tab: the same four forms as road_to_kml_ui.html (Road, GPS history,
+/// The Road to KML tab: the same forms as road_to_kml_ui.html (GPS history, Flight, Road,
 /// OSM way, Batch), the command-line preview, and runs with a live log and map.
 struct RoadsView: View {
     @ObservedObject private var forms = RoadFormStore.shared
@@ -48,6 +48,8 @@ struct RoadsView: View {
                 switch forms.mode {
                 case .road: RoadSections(form: $forms.road, bad: bad, pick: pick)
                 case .track: TrackSections(form: $forms.track, bad: bad, addFiles: { importKind = .track; showImporter = true })
+                case .flight: FlightSections(form: $forms.flight, bad: bad, hasKey: jobs.hasFlightKey,
+                                             openSettings: { showSettings = true })
                 case .xml: XMLSections(form: $forms.xml, bad: bad, pick: pick, chooseFile: { importKind = .xml; showImporter = true })
                 case .batch: BatchSections(forms: forms, openCSV: { importKind = .csv; showImporter = true },
                                            saveCSV: saveCSVFile(), confirmClear: $confirmClear, message: setMessage)
@@ -95,7 +97,7 @@ struct RoadsView: View {
             }
             .onChange(of: forms.mode) { _, _ in clearMessage() }
             .sheet(isPresented: $showRun) {
-                if let job = jobs.current { RunView(job: job) }
+                if let job = jobs.current { RunView(job: job).id(job.id) }
             }
             .sheet(isPresented: $showAliases) {
                 AliasSheet(road: aliasRoad, state: aliasState, county: forms.mode == .road ? forms.road.county : "")
@@ -114,6 +116,7 @@ struct RoadsView: View {
         switch forms.mode {
         case .road: return "Map the surface of a named road. Abbreviations and route numbers are matched automatically, so \"Cathedral Ave NW\" also finds \"Cathedral Avenue Northwest\"."
         case .track: return "Map the roads you actually traveled, from your recordings, a Google Maps Timeline export or a GPS track. Each trip is matched to the road network, ramps and turns included."
+        case .flight: return "Save the path of a flight you took, by its number, from FlightAware. Flights go back 10 days. In GPS history, Find my flights works out which ones they were for you."
         case .xml: return "Map one specific OpenStreetMap way or relation straight from the OSM API or a saved .osm/.xml file, skipping the name search."
         case .batch: return "A list of runs done one after another. Add rows from the other tabs, or open a CSV. A row that fails doesn't stop the rest."
         }
@@ -209,6 +212,7 @@ struct RoadsView: View {
         switch m {
         case .road: label = "Road: \(forms.road.road)"
         case .track: label = lineOnly ? "GPS history line" : "GPS history"
+        case .flight: label = "Flight \(forms.flight.number.trimmingCharacters(in: .whitespaces).uppercased())"
         case .xml: label = "OSM way"
         case .batch:
             let url = jobs.inputsDirectory.appendingPathComponent("batch.csv")
@@ -528,6 +532,14 @@ struct TrackSections: View {
         }
 
         Section {
+            Toggle("Find my flights", isOn: $form.flights)
+        } header: {
+            Text("Flights")
+        } footer: {
+            Text("A hop between two airports is looked up on FlightAware, and the flight's path is saved as its own KML, such as IAH-DCA UAL2311 20250604.kml. Needs a FlightAware key (gear button) and goes back 10 days. If more than one flight fits, you pick.")
+        }
+
+        Section {
             Picker("Dates", selection: $form.dateKind) {
                 ForEach(DateKind.allCases) { Text($0.title).tag($0) }
             }
@@ -555,7 +567,7 @@ struct TrackSections: View {
         } header: {
             Text("Trips to include").foregroundStyle(bad.contains("modes") ? Color.red : Color.secondary)
         } footer: {
-            Text("Flights, trains and ferries are always left out, and so are stops.")
+            Text("Flights, trains and ferries are always left out of the roads, and so are stops.")
         }
 
         SourceSection(source: $form.source, track: true)
@@ -589,6 +601,44 @@ struct TrackSections: View {
             note = "Added \(url.lastPathComponent)."
         } catch {
             note = "Couldn't read that recording: \(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - Flight
+
+struct FlightSections: View {
+    @Binding var form: FlightForm
+    let bad: Set<String>
+    let hasKey: Bool
+    let openSettings: () -> Void
+
+    var body: some View {
+        Section {
+            FormField(title: "Flight number", text: $form.number, prompt: "UA 2311", invalid: bad.contains("number"),
+                      capitalization: .characters)
+            DatePicker("Day it left", selection: $form.day, in: ...Date(), displayedComponents: .date)
+        } header: {
+            Text("Flight")
+        } footer: {
+            Text("The date where it took off. The flight has to have landed.")
+        }
+
+        Section {
+            FormField(title: "From", text: $form.from, prompt: "IAH", capitalization: .characters)
+            FormField(title: "To", text: $form.to, prompt: "DCA", capitalization: .characters)
+        } header: {
+            Text("Optional")
+        } footer: {
+            Text("Airport codes, for a flight number that flew more than one leg that day.")
+        }
+
+        if !hasKey {
+            Section {
+                Button("Add a FlightAware key…", action: openSettings)
+            } footer: {
+                Text("Flights come from FlightAware's AeroAPI, which needs your own key. The Personal plan is free for this much use.")
+            }
         }
     }
 }
@@ -651,7 +701,7 @@ struct BatchSections: View {
     var body: some View {
         Section {
             if forms.batch.isEmpty {
-                Text("No rows yet. Fill in the GPS history, Road or OSM way tab and choose Add to batch, or open a CSV.")
+                Text("No rows yet. Fill in the GPS history, Flight, Road or OSM way tab and choose Add to batch, or open a CSV.")
                     .foregroundStyle(.secondary)
             }
             ForEach(Array(forms.batch.enumerated()), id: \.offset) { i, r in

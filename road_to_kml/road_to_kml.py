@@ -55,6 +55,7 @@ from shapely.strtree import STRtree
 
 import mirror_stats
 import road_aliases
+import road_flights
 import road_tracks
 
 # ---------------------------------------------------------------------------
@@ -2290,7 +2291,7 @@ def build_parser():
                              "Semantic Location History files), GPX, KML or GeoJSON tracks.")
     parser.add_argument("--date", default=None,
                         help="With --track: day(s) to map — 2026-10-30, 2026-10, "
-                             "2026-10-01..2026-10-31, or all.")
+                             "2026-10-01..2026-10-31, or all. With --flight: the day it left.")
     parser.add_argument("--photos", nargs="+", default=None, metavar="PATH",
                         help="With --track: photos to use. Folders (with their subfolders) or files: "
                              "JPEG, HEIC, PNG or TIFF photos, read for the time and place they were "
@@ -2307,6 +2308,14 @@ def build_parser():
                              "a Waytrace recording's: <output>_line.kml")
     parser.add_argument("--line-only", action="store_true",
                         help="With --track: only save the line KML (no map downloads, no road surface)")
+    parser.add_argument("--flights", action="store_true",
+                        help="With --track: also find the flights in the GPS history (a hop between two "
+                             "airports), look up which ones they were on FlightAware, and save each "
+                             "one's path as its own KML. Needs a FlightAware AeroAPI key; goes back 10 days.")
+    parser.add_argument("--flight", default="", metavar="NUMBER",
+                        help='Save one flight\'s path from FlightAware, e.g. --flight "UA 2311" --date '
+                             "2026-12-22. If it flew several legs that day, say which with --from and --to "
+                             "(airport codes). Needs a FlightAware AeroAPI key; goes back 10 days.")
     parser.add_argument("--travel-modes", default="drive,walk,bike,other",
                         help="With --track: which trips to map (drive, walk, bike, other = mode unknown). "
                              "Flights, trains and ferries are always skipped. Default: all four.")
@@ -2365,6 +2374,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.batch:
         return run_batch(args.batch, list(sys.argv[1:] if argv is None else argv))
+    if args.flight.strip():
+        return run_flight(args, parser)
+    if args.flights and not args.track:
+        parser.error("--flights goes with --track (for one flight, use --flight)")
     if args.track:
         return run_tracks(args, parser)
     return run_road(args, parser)
@@ -2769,6 +2782,84 @@ def _outside(lines, others, gap_m=20.0, min_len=30.0):
     return out
 
 
+NO_KEY = ("Flights need a FlightAware AeroAPI key (flightaware.com/aeroapi, the free Personal plan): put it in "
+          "flightaware_key.txt next to the scripts, or in the FLIGHTAWARE_API_KEY environment variable.")
+
+
+def _save_flight(flight, positions, output=""):
+    name = road_flights.flight_name(flight)
+    path = unique_output_path(output or f"{name}.kml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(road_flights.flight_kml(name, positions))
+    print(f"  Flight path: {len(positions)} position(s).")
+    print(f"  Saved: {path}")
+    return path
+
+
+def run_flight(args, parser):
+    """--flight: one flight's path, by its number and date."""
+    if args.track or args.road:
+        parser.error("--flight can't be used with --track or --road")
+    try:
+        day = date.fromisoformat((args.date or "").strip())
+    except ValueError:
+        parser.error("--flight needs --date YYYY-MM-DD, the day it left")
+    ident = road_flights.normal_ident(args.flight)
+    print(f"\n{'='*55}")
+    print(f"  Road to KML  —  Flight {ident} {day}")
+    print(f"{'='*55}")
+    key = road_flights.api_key()
+    if not key:
+        print(f"ERROR: {NO_KEY}")
+        sys.exit(1)
+    try:
+        flight, choices = road_flights.find_by_number(ident, day, args.clip_from.strip(), args.clip_to.strip(), key)
+        if flight is None:
+            print(f"  {ident} flew {len(choices)} legs on {day}. Say which with --from and --to:")
+            road_flights._log_choices(choices, print)
+            print("ERROR: More than one flight fits.")
+            sys.exit(1)
+        print(f"  {road_flights.flight_name(flight)}, {road_flights._times(flight)}")
+        output = _save_flight(flight, road_flights.get_track(flight, key), args.output.strip())
+    except road_flights.FlightError as e:
+        print(f"ERROR: {str(e)[:1].upper()}{str(e)[1:]}.")
+        sys.exit(1)
+    print(f"\nDone. Open {output} in Google Earth or any KML viewer.\n")
+    return output
+
+
+def _find_flights(hops):
+    """--flights: look up and save each flight in the GPS history. Never stops the run.
+    Returns the files saved."""
+    if not hops:
+        print("\n  Flights: none in these points.")
+        return []
+    key = road_flights.api_key()
+    saved = []
+    for h in hops:
+        a, b = road_tracks.local_time(h.start.t), road_tracks.local_time(h.end.t)
+        print(f"\n  Flight: {h.origins[0][0]} to {h.dests[0][0]}, between {a:%Y-%m-%d %H:%M} and {b:%H:%M}.")
+        if not key:
+            print(f"  Note: {NO_KEY}")
+            continue
+        try:
+            flight, positions, choices = road_flights.identify(
+                h, key, have=lambda name: os.path.exists(f"{name}.kml"))
+            if flight is None:
+                print(f"  Note: {len(choices)} flight(s) could be it, and your points don't settle which. "
+                      "Save the right one with:")
+                road_flights._log_choices(choices, print)
+                continue
+            print(f"  It was {road_flights.flight_name(flight)}, {road_flights._times(flight)}.")
+            if os.path.exists(f"{road_flights.flight_name(flight)}.kml"):
+                print("  Its path is already in the folder.")
+                continue
+            saved.append(_save_flight(flight, positions))
+        except road_flights.FlightError as e:
+            print(f"  WARNING: couldn't look this flight up: {e}.")
+    return saved
+
+
 def run_tracks(args, parser):
     if args.road:
         parser.error("--track and --road can't be used together")
@@ -2804,8 +2895,12 @@ def run_tracks(args, parser):
     print("  Output: line only" if args.line_only else f"  Source: {label}")
     try:
         photos = road_tracks.read_photos(args.photos) if args.photos else []
-        points, activities, visits = road_tracks.read_points(args.track, args.date, recordings=args.recordings)
+        eve = [] if args.flights else None
+        points, activities, visits = road_tracks.read_points(args.track, args.date, recordings=args.recordings, eve=eve)
         line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
+        hops = road_flights.find_hops(points, eve or [])
+        flights = _find_flights(hops) if args.flights else []
+        points = road_flights.without_air(points, hops)
         if args.line_only:
             print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")
             return line_output
@@ -2815,6 +2910,9 @@ def run_tracks(args, parser):
     except (ValueError, OSError) as e:
         print(f"ERROR: {e}")
         sys.exit(1)
+    if not trips and flights:
+        print(f"\nDone. No trips on the ground to map; {len(flights)} flight(s) saved.\n")
+        return flights[-1]
     if not trips:
         print("ERROR: No trips found for those dates and travel modes.")
         sys.exit(1)
@@ -2950,13 +3048,13 @@ BATCH_VALUE_COLUMNS = {
     "source": "--source", "output": "--output", "notes": "--notes", "lanes": "--lanes",
     "leftwidth": "--leftwidth", "rightwidth": "--rightwidth", "from": "--from", "to": "--to",
     "track": "--track", "date": "--date", "travel_modes": "--travel-modes", "photos": "--photos",
-    "recordings": "--recordings",
+    "recordings": "--recordings", "flight": "--flight",
 }
 BATCH_FLAG_COLUMNS = {   # column -> (flag when true, flag when false)
     "strip_inner": ("--strip-inner", None), "wait": ("--wait", None),
     "ramps": ("--ramps", None), "junctions": ("--junctions", "--no-junctions"),
     "outlines": ("--outlines", "--no-outlines"), "line": ("--line", None),
-    "line_only": ("--line-only", None),
+    "line_only": ("--line-only", None), "flights": ("--flights", None),
 }
 _TRUE = {"1", "y", "yes", "true", "x", "on"}
 _FALSE = {"0", "n", "no", "false", "off"}
@@ -3039,7 +3137,7 @@ def run_batch(path: str, argv: list[str]):
         values = [(v or "").strip() for v in row.values()]
         if not any(values) or values[0].startswith("#"):
             continue
-        label = row.get("road") or row.get("track") or f"row {line_no}"
+        label = row.get("road") or row.get("track") or row.get("flight") or f"row {line_no}"
         print(f"\n######## Row {line_no}: {label} ########")
         tee_out, tee_err = _Tee(sys.stdout), _Tee(sys.stderr)
         old = sys.stdout, sys.stderr

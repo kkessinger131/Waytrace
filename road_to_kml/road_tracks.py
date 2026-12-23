@@ -790,12 +790,13 @@ def _covered(recorded):
     return [(a - RECORDING_MARGIN, b + RECORDING_MARGIN) for a, b in spans]
 
 
-def read_points(paths, date_spec=None, max_days_without_date=31, log=print, recordings=None):
+def read_points(paths, date_spec=None, max_days_without_date=31, log=print, recordings=None, eve=None):
     """Read files and keep the dates asked for. Returns (points, activities,
     visits), points in file order. With `recordings` (Waytrace recording folders
     or files), the recordings that overlap those dates (or the files' own dates)
     are read too, and where one covers the time its points are used instead of
-    the other files'."""
+    the other files'. `eve`, a list, is filled with the points of the day before the
+    first date (a flight that landed after midnight started then)."""
     points, activities, visits = [], [], []
     for path in paths:
         pts, acts, vis, kind = read_track_file(path)
@@ -806,6 +807,9 @@ def read_points(paths, date_spec=None, max_days_without_date=31, log=print, reco
 
     points = _localize(points, activities, visits)
     rng = parse_date_spec(date_spec)
+    eve_day = rng[0] - timedelta(days=1) if eve is not None and rng and rng[0] else None
+    before = [p for p in points if eve_day and p.t is not None and local_date(p.t) == eve_day]
+    before_recorded = []
 
     if recordings:
         if rng is not None:
@@ -825,7 +829,9 @@ def read_points(paths, date_spec=None, max_days_without_date=31, log=print, reco
             if kind != "Waytrace recording":
                 lines.append(f"  Note: {os.path.basename(path)} isn't a Waytrace recording; skipped.")
                 continue
-            pts = [p for p in _localize(pts, activities, visits)
+            pts = _localize(pts, activities, visits)
+            before_recorded += [p for p in pts if eve_day and local_date(p.t) == eve_day]
+            pts = [p for p in pts
                    if (first is None or local_date(p.t) >= first) and (last is None or local_date(p.t) <= last)]
             if pts:
                 lines.append(f"  {os.path.basename(path)}: {kind}, {len(pts)} point(s)")
@@ -848,6 +854,19 @@ def read_points(paths, date_spec=None, max_days_without_date=31, log=print, reco
             log(f"  Recordings cover {f'{h} h {m} min' if h else f'{m} min'}; "
                 f"{len(points) - len(kept)} point(s) from the other files in that time left out.")
         points = kept + recorded
+        for path in (recording_files(recordings, eve_day, eve_day)[0] if eve_day else []):
+            if path in files:
+                continue
+            try:
+                pts, _, _, kind = read_track_file(path)
+            except (ValueError, ET.ParseError):
+                continue
+            if kind == "Waytrace recording":
+                before_recorded += [p for p in _localize(pts, activities, visits) if local_date(p.t) == eve_day]
+        eve_spans = _covered(before_recorded)
+        before = [p for p in before if not any(a <= p.t <= b for a, b in eve_spans)]
+    if eve is not None:
+        eve += before + before_recorded
     timed = [p for p in points if p.t is not None]
     if rng is None and date_spec is None and timed:
         days = {local_date(p.t) for p in timed}

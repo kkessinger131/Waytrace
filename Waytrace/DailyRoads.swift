@@ -9,7 +9,8 @@ import UIKit
 /// not one in the backup folder (even if it's gone from the phone), not one another waiting
 /// map has taken. If the preferred name is taken, _2, _3… is added, so a second recording on
 /// the same day can never overwrite the first one's map. There's no running map of
-/// everywhere; that stays in QGIS.
+/// everywhere; that stays in QGIS. With Find my flights on, a flight taken that day is saved as
+/// its own KML too, on the day it landed.
 ///
 /// Runs wait while a Road to KML run is already going. While a recording runs in the
 /// background, maps wait until you next open the app, so the heavy work never competes with
@@ -73,8 +74,14 @@ final class DailyRoads: ObservableObject {
         return store.loadPoints(from: url).filter { DailyPlan.dayString($0.time) == day }
     }
 
+    /// Every recording's points from the day before `day`.
+    private func pointsTheDayBefore(_ day: String) -> [TrackPoint] {
+        let noon = Self.date(day), before = DailyPlan.dayString(Calendar.current.date(byAdding: .day, value: -1, to: noon) ?? noon)
+        return DailyPlan.points(on: before, from: recordings(on: before).map { points(of: $0, on: before) })
+    }
+
     /// The recordings with points on `day` (those that started that day or up to two days
-    /// before, in case one ran past midnight). Only needed for days queued by an earlier version.
+    /// before, in case one ran past midnight).
     private func recordings(on day: String) -> [String] {
         TrackStore.shared.sessions().filter { s in
             guard let start = s.startDate else { return true }
@@ -117,20 +124,23 @@ final class DailyRoads: ObservableObject {
             kick()
             return
         }
+        var form = RoadFormStore.shared.track
+        // A flight that landed after midnight took off the day before: --flights reads that
+        // day's points too, and --date keeps them off this map.
+        let eve = form.flights ? pointsTheDayBefore(day) : []
         let name = outputName(for: entry, recording: recording)
         plan.setOutput(name, for: entry.id)
         save()
         let stem = (name as NSString).deletingPathExtension
         let input = jobs.inputsDirectory.appendingPathComponent("daily_\(stem)_Records.json")
         do {
-            try Exporter.records([ExportTrack(name: stem, points: dayPoints)]).write(to: input, options: .atomic)
+            try Exporter.records([ExportTrack(name: stem, points: eve + dayPoints)]).write(to: input, options: .atomic)
         } catch {
             note("\(name): couldn't prepare the recording's points (\(error.localizedDescription)).")
             plan.finished(entry.id)
             save()
             return
         }
-        var form = RoadFormStore.shared.track
         form.files = [jobs.argPath(input)]
         form.dateKind = .day
         form.day = Self.date(day)
@@ -163,12 +173,13 @@ final class DailyRoads: ObservableObject {
         case .done:
             plan.finished(entry.id)
             try? FileManager.default.removeItem(at: input)
-            note("Saved \(name).")
+            note(job.outputs.contains { $0.lastPathComponent == name } ? "Saved \(name)." + flightNote(job)
+                 : "No roads to map that day." + flightNote(job))
         case .failed where (job.errorLine ?? "").contains("No trips found"):
             // Nothing to map (only standing still, or only trip types switched off).
             plan.finished(entry.id)
             try? FileManager.default.removeItem(at: input)
-            note("\(name): no trips to map.")
+            note("\(name): no trips to map." + flightNote(job))
         case .failed:
             if plan.failed(entry.id, now: Date()) {
                 note("\(name): failed (\(job.errorLine ?? "error")); will try again later.")
@@ -185,6 +196,13 @@ final class DailyRoads: ObservableObject {
         }
         save()
         kick()
+    }
+
+    /// " Flight saved: IAH-DCA UAL2311 20250604.", or why one wasn't.
+    private func flightNote(_ job: RoadJob) -> String {
+        let saved = job.flights.map { ($0 as NSString).deletingPathExtension }
+        return (saved.isEmpty ? "" : " Flight saved: \(saved.joined(separator: ", ")).")
+            + (job.flightTrouble.map { " Flight not saved, \($0)." } ?? "")
     }
 
     private func note(_ s: String) {
