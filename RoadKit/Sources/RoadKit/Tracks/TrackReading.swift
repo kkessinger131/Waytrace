@@ -286,7 +286,7 @@ public enum Tracks {
     }
 
     /// _read_waytrace_kml: a Waytrace recording's KML (what the backup keeps), read like the
-    /// recording's CSV: every point, the hidden stationary ones too. Activity types
+    /// recording's CSV: every point, older ones' hidden stationary ones too. Activity types
     /// road_to_kml itself wrote (a line KML) are kept as they are.
     static func readWaytraceKML(_ fixes: [(when: String, coords: String, data: [String: String])], _ r: inout Read, maxAcc: Double) {
         var raw: [(t: Stamp, lat: Double, lon: Double, acc: Double?, act: String)] = []

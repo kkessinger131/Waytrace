@@ -152,7 +152,7 @@ Open a recording and tap **Export…** (or swipe it right in the list), or use
 
 | Format | Use it for |
 |---|---|
-| **KML** | Google Earth / My Maps. A red line, plus a marker per point; tap one to see its time, accuracy, altitude, speed, course and activity. Points labelled *stationary* (usually indoor drift) go in a hidden "Stationary" folder and are left out of the line. Every photo and video taken during the recording (screenshots left out) is a point too, named by its file (`IMG_1234`), and a vertex of the line, slotted in by the time it was taken. A photo with its own location sits there; one without (yellow camera) is placed on the recording by time. Only the recording's own time span is searched (plus 5 minutes either side), so nothing from before you had the app is added. |
+| **KML** | Google Earth / My Maps. A red line, plus a marker per point; tap one to see its time, accuracy, altitude, speed, course and activity. There are no points from while you stayed put (labelled *stationary*, usually indoor drift): the times of the points before and after show it. A pause at a red light keeps its point, and so does one labelled *stationary* while you were plainly moving (phones do that on planes). If you never moved, only the first and last point are there. Every photo and video taken during the recording (screenshots left out) is a point too, named by its file (`IMG_1234`), and a vertex of the line, slotted in by the time it was taken. A photo with its own location sits there; one without (yellow camera) is placed on the recording by time. Only the recording's own time span is searched (plus 5 minutes either side), so nothing from before you had the app is added. |
 | **Records.json** | `road_to_kml.py --track`. Google Takeout's Records.json format, which `road_tracks.py` already reads, with per-point accuracy and travel mode. |
 | **GPX** | Any GPS tool, and `exiftool -geotag` if you ever want to geotag photos from the track. Accuracy, speed and course are in `<extensions>`. |
 | **CSV** | The raw recording, one row per point. |
@@ -263,7 +263,7 @@ files copied by earlier versions stay there until you delete them in Files).
 
 A recording's KML (`2026-11-08_09-12-44.kml`) is the same file as Export › KML:
 the line, a marker for every point (with its time, accuracy, altitude, speed,
-direction and activity; the stationary ones in a hidden folder), and the
+direction and activity) except the ones from while you stayed put, and the
 photos and videos taken during the recording as points on the line. It's made
 when you press STOP (or at midnight, with "Start a new file each day"), once
 the walking/driving labels are filled in, and made again if you fill the

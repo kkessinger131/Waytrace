@@ -1594,7 +1594,8 @@ def write_recording(path, points, start=T_DAY):
 
 def write_recording_kml(path, points, start=T_DAY, photo=True):
     """A Waytrace recording's KML, laid out like the app's (Exporter.kml): the line, the
-    points in time order, the stationary ones in a hidden folder, a photo and a gap.
+    points in time order, a photo and a gap, and the stationary points in a hidden folder,
+    as the app did it until Dec 23, 2026 (now it leaves them out).
     points are (seconds after start, lat, lon[, accuracy[, activity]])."""
     def fix(p, visible):
         secs, lat, lon = p[:3]

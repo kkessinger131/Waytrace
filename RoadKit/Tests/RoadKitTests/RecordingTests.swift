@@ -22,8 +22,8 @@ final class RecordingTests: EngineTestCase {
         try text.write(to: path(name), atomically: true, encoding: .utf8)
     }
 
-    /// write_recording_kml: a recording's KML laid out like the app's (Exporter.kml), with the
-    /// stationary points in a hidden folder, a photo and a gap.
+    /// write_recording_kml: a recording's KML laid out like the app's (Exporter.kml), with a
+    /// photo, a gap and the stationary points in a hidden folder, as it was until Dec 23, 2026.
     func writeRecordingKML(_ name: String, _ points: [(Double, Double, Double, Double, String)], start: Stamp? = nil) throws {
         let start = start ?? t0
         func fix(_ q: (Double, Double, Double, Double, String), visible: Bool) -> String {

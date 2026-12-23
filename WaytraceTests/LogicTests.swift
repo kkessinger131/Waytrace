@@ -407,6 +407,38 @@ final class ExporterTests: XCTestCase {
         XCTAssertEqual(Exporter.recordsModes(pts), ["WALKING", "WALKING", "WALKING", "IN_VEHICLE", "STILL", "STILL"])
     }
 
+    func testNoPointsFromWhileYouStayedPut() throws {
+        // A walk, a pause in it, half an hour in one place with a fix that jumps away and back, and a drive.
+        var pts = (0..<5).map { pt(Double($0) * 10, 38.9 + 0.0001 * Double($0), -77, activity: $0 == 2 ? "stationary" : "walking") }
+        pts += (0..<30).map { pt(60 + 60 * Double($0), $0 == 12 ? 38.91 : 38.90042, -77.0001, activity: "stationary") }
+        pts += (0..<5).map { pt(1900 + 10 * Double($0), 38.9005, -76.999 + 0.002 * Double($0), activity: "automotive") }
+        XCTAssertEqual(Exporter.movingPoints(pts), Array(pts[..<5]) + Array(pts[35...]))
+        let kml = Exporter.kml([ExportTrack(name: "day", points: pts)], title: "day")
+        XCTAssertNoThrow(try XMLParserCheck.parse(kml))
+        XCTAssertEqual(kml.components(separatedBy: "#fix</styleUrl>").count - 1, 10)
+        XCTAssertFalse(kml.contains("Stationary"))
+        XCTAssertFalse(kml.contains("<visibility>"))
+        XCTAssertFalse(kml.contains("38.9004200"))
+    }
+
+    func testAPlaneIsntStationary() {
+        // On a plane the phone may say you're sitting still.
+        var pts = (0..<4).map { pt(Double($0) * 20, 38.9, -77 + 0.00001 * Double($0), activity: "stationary") }
+        let air = (1..<20).map { pt(60 + 20 * Double($0), 38.9 + 0.03 * Double($0), -77, activity: "stationary") }
+        pts += air + (1..<4).map { pt(440 + 60 * Double($0), 39.47, -77, activity: "stationary") }
+        XCTAssertEqual(Exporter.movingPoints(pts), Array(air.dropLast()))
+    }
+
+    func testNeverMovingKeepsTheFirstAndLastPoint() throws {
+        let pts = (0..<6).map { pt(Double($0) * 60, 38.9 + 0.00001 * Double($0), -77, activity: "stationary") }
+        let kml = Exporter.kml([ExportTrack(name: "home", points: pts)], title: "home")
+        XCTAssertNoThrow(try XMLParserCheck.parse(kml))
+        XCTAssertEqual(kml.components(separatedBy: "#fix</styleUrl>").count - 1, 2)
+        XCTAssertFalse(kml.contains("<LineString>"), "no line")
+        let one = Exporter.kml([ExportTrack(name: "home", points: [pts[0]])], title: "home")
+        XCTAssertEqual(one.components(separatedBy: "#fix</styleUrl>").count - 1, 1)
+    }
+
     func testCSVRoundTrip() {
         let p = pt(12.345, 38.9123456, -77.0654321, seg: 2, activity: "cycling")
         XCTAssertEqual(TrackPoint(csvLine: p.csvLine)?.latitude, 38.9123456)

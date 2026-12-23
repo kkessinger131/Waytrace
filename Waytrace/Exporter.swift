@@ -87,15 +87,13 @@ enum Exporter {
         if photos.contains(where: { !$0.isEmpty }) { x += photoStyles }
 
         for (i, track) in tracks.enumerated() where !track.points.isEmpty {
-            // Points the motion coprocessor says you were standing still for (and that aren't
-            // just a pause mid-walk or at a red light) are usually indoor GPS drift. They go
-            // in their own folder, hidden until ticked, and the line skips them.
-            let modes = recordsModes(track.points)
-            let moving = zip(track.points, modes).filter { $0.1 != "STILL" }.map { $0.0 }
-            let still = zip(track.points, modes).filter { $0.1 == "STILL" }.map { $0.0 }
+            // Where you stayed put there are no points: the times of the ones before and after
+            // say it. If you never moved, the first and last are there, but no line.
+            let moving = movingPoints(track.points)
+            let shown = moving.isEmpty ? Array(track.points.prefix(1)) + track.points.dropFirst().suffix(1) : moving
 
             let markers = (i < photos.count ? photos[i] : []).sorted { $0.photo.taken < $1.photo.taken }
-            let allPoints = track.points.sorted { $0.time < $1.time }
+            let allPoints = shown.sorted { $0.time < $1.time }
 
             x.append("<Folder>")
             x.append("<name>\(xml(track.name))</name>")
@@ -103,22 +101,13 @@ enum Exporter {
             x += trackLine(lineWithPhotos(moving, markers))
 
             // Points and photos together, in time order.
-            if !moving.isEmpty || !markers.isEmpty {
-                var items: [(time: Date, text: String)] = moving.map { ($0.time, placemark($0, visible: true, local: local, clock: clock)) }
-                items += markers.map { ($0.photo.taken, photoPlacemark($0, points: allPoints, local: local, clock: clock)) }
-                items.sort { $0.time < $1.time }
-                x.append("<Folder>")
-                x.append(markers.isEmpty ? "<name>Points</name>" : "<name>Points and photos (\(markers.count) photo\(markers.count == 1 ? "" : "s"))</name>")
-                x += items.map(\.text)
-                x.append("</Folder>")
-            }
-            if !still.isEmpty {
-                x.append("<Folder>")
-                x.append("<name>Stationary (hidden)</name>")
-                x.append("<visibility>0</visibility>")
-                for p in still { x.append(placemark(p, visible: false, local: local, clock: clock)) }
-                x.append("</Folder>")
-            }
+            var items: [(time: Date, text: String)] = shown.map { ($0.time, placemark($0, local: local, clock: clock)) }
+            items += markers.map { ($0.photo.taken, photoPlacemark($0, points: allPoints, local: local, clock: clock)) }
+            items.sort { $0.time < $1.time }
+            x.append("<Folder>")
+            x.append(markers.isEmpty ? "<name>Points</name>" : "<name>Points and photos (\(markers.count) photo\(markers.count == 1 ? "" : "s"))</name>")
+            x += items.map(\.text)
+            x.append("</Folder>")
             if !track.gaps.isEmpty {
                 x.append("<Folder>")
                 x.append("<name>Gaps (\(track.gaps.count))</name>")
@@ -132,6 +121,28 @@ enum Exporter {
         x.append("</kml>")
         return x.joined(separator: "\n") + "\n"
     }
+
+    /// A recording's points without the ones from while you stayed put (usually indoor GPS
+    /// drift). A pause mid-walk or at a red light isn't staying (`recordsModes`), and neither is
+    /// a point the phone calls stationary while you were plainly moving, as it can on a plane.
+    static func movingPoints(_ points: [TrackPoint]) -> [TrackPoint] {
+        func moved(_ a: Int, _ b: Int) -> Bool {
+            let p = points[a], q = points[b]
+            let far = Geo.distance(p, q) - (p.horizontalAccuracy ?? 0) - (q.horizontalAccuracy ?? 0)
+            return far > movingSpeed * max(1, q.time.timeIntervalSince(p.time))
+        }
+        let modes = recordsModes(points)
+        return points.indices.filter { i in
+            guard modes[i] == "STILL" else { return true }
+            let before = i > 0, after = i + 1 < points.count
+            // to it, from it, and past it (which a fix that jumps away and back isn't)
+            return (before || after) && (!before || moved(i - 1, i)) && (!after || moved(i, i + 1))
+                && (!(before && after) || moved(i - 1, i + 1))
+        }.map { points[$0] }
+    }
+
+    /// Faster than walking (m/s).
+    private static let movingSpeed = 2.2
 
     /// The red line of a recording, broken at interruptions.
     private static func trackLine(_ moving: [TrackPoint]) -> [String] {
@@ -247,8 +258,7 @@ enum Exporter {
     }
 
     /// One point marker, with every recorded field as ExtendedData (shown in the balloon).
-    private static func placemark(_ p: TrackPoint, visible: Bool,
-                                  local: Date.ISO8601FormatStyle, clock: DateFormatter) -> String {
+    private static func placemark(_ p: TrackPoint, local: Date.ISO8601FormatStyle, clock: DateFormatter) -> String {
         var data: [(String, String)] = [
             ("time_local", local.format(p.time)),
             ("time_utc", TimeFormats.utc.format(p.time)),
@@ -266,7 +276,6 @@ enum Exporter {
         data.append(("segment", String(p.segment)))
 
         var s = "<Placemark><name>\(clock.string(from: p.time))</name>"
-        if !visible { s += "<visibility>0</visibility>" }
         s += "<TimeStamp><when>\(TimeFormats.utc.format(p.time))</when></TimeStamp>"
         s += "<styleUrl>#fix</styleUrl><ExtendedData>"
         for (key, value) in data {

@@ -513,8 +513,8 @@ def _waytrace_kml_fixes(root):
 
 
 def _read_waytrace_kml(fixes, points, raw_max_acc):
-    """A Waytrace recording's KML (what the backup keeps): every point, the hidden
-    stationary ones too, with its time, accuracy and activity, read like the
+    """A Waytrace recording's KML (what the backup keeps): every point, older ones'
+    hidden stationary ones too, with its time, accuracy and activity, read like the
     recording's CSV. Activity types road_to_kml itself wrote (a line KML) are kept
     as they are."""
     raw = []
