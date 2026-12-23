@@ -131,6 +131,11 @@ def subway_timeline(path):
         json.dump({"semanticSegments": data["semanticSegments"] + off["semanticSegments"]}, fh)
 
 
+def flight_changed(seen):
+    """Two flights with no fix where you changed planes, and points for the first `seen` minutes."""
+    return lambda path: T.write_recording(path, T.connection_day(seen))
+
+
 def flight_early(path):
     """At DCA just as long, but with points in the air, which settle it."""
     T.write_recording(path, T.flight_day("AAL731", wait=6000))
@@ -227,6 +232,9 @@ JOBS = [
     ("flight_half", ["--track", "part1.csv", "--flights", "--no-outlines"], "part1.csv"),
     ("flight_rest", ["--track", "part2.csv", "--flights", "--no-outlines"], "part2.csv"),
     ("flight_before", ["--track", "part2.csv", "--before", "part1.csv", "--flights", "--no-outlines"], "part2.csv;part1.csv"),
+    ("flights_changed", ["--track", "changed.csv", "--flights", "--line-only"], "changed.csv"),
+    ("flights_changed_seen", ["--track", "changed4.csv", "--flights", "--line-only"], "changed4.csv"),
+    ("flights_changed_first", ["--track", "changed90.csv", "--flights", "--line-only"], "changed90.csv"),
     ("flight_number", ["--flight", "aa 2177", "--date", "2026-10-30"], None),
     ("flight_legs", ["--flight", "WN528", "--date", "2026-10-29"], None),
     ("flight_leg", ["--flight", "WN528", "--date", "2026-10-29", "--to", "ORD"], None),
@@ -265,6 +273,7 @@ def recording_kmls(path):
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
           "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early,
+          "changed.csv": flight_changed(0), "changed4.csv": flight_changed(4), "changed90.csv": flight_changed(90),
           "part1.csv": flight_part(True), "part2.csv": flight_part(False),
           "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,
           "fastwalk.csv": fast_walk, "redeye.json": redeye}
@@ -272,7 +281,7 @@ MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": phot
 
 def flight_log(text):
     """The log's lines about flights (both versions word them the same)."""
-    keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
+    keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  If it was", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
     return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} ", x))]
 
 

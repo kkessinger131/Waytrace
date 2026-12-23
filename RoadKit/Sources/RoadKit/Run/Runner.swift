@@ -23,7 +23,7 @@ extension RoadToKML {
         lastLineOutput = nil
         flightOutputs = []
         flightChoices = []
-        flightTrouble = nil
+        flightTroubles = []
         log.resetLastError()
         do {
             let out = try main(argv)

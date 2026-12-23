@@ -47,9 +47,12 @@ PART_MIN_M = 20_000.0                # part of a flight, where the points begin 
 AIRPORT_M = 8_000.0                  # you were at an airport if you were this close to it
 AIRPORT_FAR_M = 40_000.0             # ...or, with points in the air, one of the nearest two this close
 TIME_SLOP = timedelta(minutes=5)     # take-off can't be before the last point on the ground, give or take
-LOOSE_S = 3 * 3600                   # with no points in the air, more spare time than this is a guess
+CONNECT_S = 60 * 60                  # longer than a nonstop by this much may have been a connection
+NONSTOP_MS, NONSTOP_S = 180.0, 30 * 60   # a slow nonstop: this fast, plus this long to climb and land
+SOON_S = 20 * 60                     # this soon after take-off or before landing, flights to elsewhere look alike
 FIT_M = 15_000.0                     # points in the air have to be this close to the flight's track
 CLEAR_M = 500.0                      # ...and another flight's more than twice as far off, plus this
+SAME_M = 1000.0                      # this close all along, it's the same plane: others keep a minute (miles) apart
 WALK_SPEED = 2.5                     # m/s: faster than this at the airport is the plane taxiing
 WALK_M = 150.0                       # walking this far says you're off the plane (or not on it yet)
 
@@ -69,6 +72,9 @@ AIRLINES = {                         # IATA -> ICAO, where people usually know t
 # (they begin or end in the air) has no origins or no dests, and start or end is in the air then.
 Hop = namedtuple("Hop", "start end air origins dests")
 Choice = namedtuple("Choice", "ident day origin dest text")
+# What a hop was: the flight and its positions when it's certain, else the flights it could have been.
+# `connection` says why it may have been two flights or more, with no point on the ground between them.
+Found = namedtuple("Found", "flight track choices connection", defaults=("",))
 
 
 class FlightError(Exception):
@@ -439,24 +445,49 @@ def without_air(points, hops, log=print):
     return kept
 
 
-def distance_off(hop, track):
-    """How far the points recorded in the air are from this track, in metres (the median).
-    None if there's nothing to go on."""
+def distance_off(hop, flight, track):
+    """How far the points recorded in the air are from this flight's track, in metres (the
+    median), and whether they all fit it: every stretch of them, not only most. The distance
+    is None if there's nothing to go on."""
     line = [(t, p["latitude"], p["longitude"]) for p in track for t in [_t(p.get("timestamp"))] if t]
-    off = []
-    for p in hop.air[::max(1, len(hop.air) // 50)]:
-        for (ta, la, lo), (tb, lb, lob) in zip(line, line[1:]):
-            if ta <= p.t <= tb and (tb - ta) <= timedelta(minutes=5):
-                k = (p.t - ta) / (tb - ta) if tb > ta else 0.0
-                off.append(haversine(p.lat, p.lon, la + (lb - la) * k, lo + (lob - lo) * k))
-                break
-    return sorted(off)[len(off) // 2] if off else None
+    first, last = _t(flight["actual_off"]) - TIME_SLOP, _t(flight["actual_on"]) + TIME_SLOP
+
+    def off(points, most):
+        away = []
+        for p in points[::max(1, len(points) // most)]:
+            if not first <= p.t <= last:             # flying, and this flight wasn't
+                away.append(math.inf)
+                continue
+            for (ta, la, lo), (tb, lb, lob) in zip(line, line[1:]):
+                if ta <= p.t <= tb and (tb - ta) <= timedelta(minutes=5):
+                    k = (p.t - ta) / (tb - ta) if tb > ta else 0.0
+                    away.append(haversine(p.lat, p.lon, la + (lb - la) * k, lo + (lob - lo) * k))
+                    break
+        return sorted(away)[len(away) // 2] if away else None
+    stretches = [[hop.air[0]]] if hop.air else []
+    for a, b in zip(hop.air, hop.air[1:]):
+        if (b.t - a.t).total_seconds() > LULL_S:
+            stretches.append([])
+        stretches[-1].append(b)
+    return off(hop.air, 50), all((off(s, 15) or 0.0) <= FIT_M for s in stretches)
+
+
+def nonstop_s(hop):
+    """About how long a nonstop flight takes, on the slow side."""
+    return NONSTOP_S + haversine(hop.start.lat, hop.start.lon, hop.end.lat, hop.end.lon) / NONSTOP_MS
+
+
+def _one_end(hop, flight):
+    """Were all the points in the air recorded just after take-off, or all just before landing?
+    A flight to somewhere else that left (or landed) about then would fit them too."""
+    off, on = _t(flight["actual_off"]), _t(flight["actual_on"])
+    return (all((p.t - off).total_seconds() < SOON_S for p in hop.air)
+            != all((on - p.t).total_seconds() < SOON_S for p in hop.air))
 
 
 def identify(hop, key, log=print, have=lambda name: False):
-    """Which flight a hop was. Returns (flight, track, choices): the flight and its positions
-    when it's certain, else the flights it could have been. The track is None if `have` says
-    that flight is already saved."""
+    """Which flight a hop was, as a Found. The track is None if `have` says that flight is
+    already saved."""
     now = _now()
     if hop.end.t <= now - MAX_AGE:
         raise FlightError("it was too long ago: FlightAware's Personal plan goes back 10 days. For an older flight, "
@@ -484,25 +515,38 @@ def identify(hop, key, log=print, have=lambda name: False):
     if not found:
         if flying:
             raise FlightError("FlightAware doesn't have its landing yet; run this again in a while")
-        raise FlightError("FlightAware has no nonstop flight between those airports at that time (a private flight, or a "
-                          "connection with the phone off?)")
-    choices = [_choice(f) for f in sorted(found, key=lambda f: f["actual_off"])]
+        none = "FlightAware has no nonstop flight between those airports at that time"
+        if (hop.end.t - hop.start.t).total_seconds() >= nonstop_s(hop) + CONNECT_S:
+            return Found(None, None, [], none)
+        raise FlightError(none + " (a private flight, or another airport nearby?)")
+    could = lambda fs: [_choice(f) for f in sorted(fs, key=lambda f: (f["actual_off"], f["fa_flight_id"]))]   # noqa: E731
     if len(found) == 1 and have(flight_name(found[0])):
-        return found[0], None, []
+        return Found(found[0], None, [])
+    # Two flights take at least CONNECT_S longer than one. So does one after a long wait without GPS.
+    extra = int(spare(found[0]) // 60)
+    longer = (f"it took {extra // 60} h {extra % 60} min longer than a nonstop flight" if spare(found[0]) >= CONNECT_S else "")
     if hop.air:
+        # those that were flying when most of the points in the air were recorded
+        flown = [f for f in found if 2 * sum(_t(f["actual_off"]) - TIME_SLOP <= p.t <= _t(f["actual_on"]) + TIME_SLOP
+                                             for p in hop.air) >= len(hop.air)]
         close = []
-        for f in found[:4]:
+        for f in flown[:4]:
             track = get_track(f, key, log)
-            off = distance_off(hop, track)
-            if off is None and len(found) == 1:
+            off, whole = distance_off(hop, f, track)
+            if off is None and len(found) == 1 and not longer:
                 off = 0.0
             if off is not None and off <= FIT_M:
-                close.append((off, f, track))
+                close.append((off, f, track, whole))
         close.sort(key=lambda c: c[0])
         # Flights a minute or two apart fly nearly the same path: the right one is far closer.
         if close and (len(close) == 1 or close[1][0] > 2 * close[0][0] + CLEAR_M):
-            return close[0][1], close[0][2], []
-        return None, None, choices
-    if len(found) == 1 and spare(found[0]) <= LOOSE_S:
-        return found[0], get_track(found[0], key, log), []
-    return None, None, choices
+            off, f, track, whole = close[0]
+            if whole and (off <= SAME_M or not (longer and _one_end(hop, f))):
+                return Found(f, track, [])
+        if longer:
+            left = [c[1] for c in close] + flown[4:]
+            return Found(None, None, could(left), longer if left else "no nonstop flight between those airports fits these points")
+        return Found(None, None, could(found))
+    if len(found) == 1 and not longer:
+        return Found(found[0], get_track(found[0], key, log), [])
+    return Found(None, None, could(found), longer)

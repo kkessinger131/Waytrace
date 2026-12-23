@@ -95,7 +95,7 @@ final class FlightTests: EngineTestCase {
         }
         let saved = try engine.findFlights(Flights.findHops(day()))
         XCTAssertEqual(saved, ["DCA-ORD UAL2 20261030.kml"])
-        XCTAssertNil(engine.flightTrouble)
+        XCTAssertEqual(engine.flightTroubles, [])
         XCTAssertTrue(text(saved[0]).contains("<name>DCA-ORD UAL2 20261030</name>"))
         XCTAssertFalse(text(saved[0]).contains("when"))
         XCTAssertFalse(engine.log.text.contains("secret-key"))
@@ -131,7 +131,56 @@ final class FlightTests: EngineTestCase {
         XCTAssertEqual(try engine.findFlights(Flights.findHops(day(air: false))), [])
         XCTAssertEqual(engine.flightChoices.map(\.ident), ["UAL2", "AAL9"])
         XCTAssertEqual(engine.flightChoices[0].argv, ["--flight", "UAL2", "--date", "2026-10-30", "--from", "DCA", "--to", "ORD"])
-        XCTAssertEqual(engine.flightTrouble, "DCA to ORD: it could be UAL2 or AAL9, so save the right one with Flight in the Roads tab")
+        XCTAssertEqual(FlightTrouble.words(engine.flightTroubles),
+                       "Flight not saved. DCA to ORD: it could be UAL2 or AAL9, so save the right one with Flight in the Roads tab.")
+        XCTAssertTrue(engine.flightTroubles[0].choose)
+    }
+
+    /// Two flights with several that fit each: both are named, and picking one keeps the other's.
+    func testTwoFlightsToPick() throws {
+        let there = day(air: false)
+        let back = there.map { TrackPoint($0.t!.adding(seconds: 6 * 3600), $0.lat > 40 ? dca.lat : ord.lat, $0.lat > 40 ? dca.lon : ord.lon, 10, "WALKING") }
+        engine.services.flightAware = { [unowned self] url, _ in
+            let k = url.contains("KDCA/flights/to") ? 0.0 : 360.0
+            return self.answer(["flights": [["segments": [self.flight(k == 0 ? "UAL2" : "UAL4", k, k + 110)]],
+                                            ["segments": [self.flight(k == 0 ? "AAL9" : "AAL8", k + 5, k + 112)]]]])
+        }
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(there + back)), [])
+        let all = engine.flightChoices
+        XCTAssertEqual(all.map(\.ident), ["UAL2", "AAL9", "UAL4", "AAL8"])
+        XCTAssertEqual(all[1].others(in: all).map(\.ident), ["UAL4", "AAL8"])
+        XCTAssertEqual(all[2].others(in: all[1].others(in: all)), [])
+        let words = FlightTrouble.words(engine.flightTroubles)
+        XCTAssertTrue(words.hasPrefix("2 flights not saved. DCA to ORD: it could be UAL2 or AAL9, "), words)
+        XCTAssertTrue(words.contains(" ORD to DCA: it could be UAL4 or AAL8, "), words)
+        engine.flightAwareKey = ""
+        engine.flightTroubles = []
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(there + back)), [])
+        XCTAssertEqual(FlightTrouble.words(engine.flightTroubles), "2 flights not saved. DCA to ORD and ORD to DCA: "
+                       + "add a FlightAware key in the Roads tab's Settings to save the path.")
+        XCTAssertEqual(FlightTrouble.words([]), "")
+    }
+
+    /// Far longer than a nonstop, or points that no nonstop fits: never saved as one.
+    func testAConnection() throws {
+        func late(_ pts: [TrackPoint], _ minutes: Double) -> [TrackPoint] {
+            pts.map { p in p.t! < at(120) ? p : TrackPoint(p.t!.adding(seconds: minutes * 60), p.lat, p.lon, 10, "WALKING") }
+        }
+        engine.services.flightAware = { [unowned self] url, _ in
+            url.contains("/flights/to/") ? self.answer(["flights": [["segments": [self.flight("UAL2", 0, 110)]]]]) : self.answer(self.track(0, 110))
+        }
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(late(day(air: false), 60))), [])
+        XCTAssertEqual(engine.flightChoices.map(\.ident), ["UAL2"])
+        XCTAssertTrue(engine.log.text.contains("so it may have been a connection"), engine.log.text)
+        XCTAssertFalse(engine.flightTroubles[0].choose)
+        // Points in the air, going another way
+        let away = late(day(), 60).map { p in p.t! > at(1) && p.t! < at(111) ? TrackPoint(p.t!, p.lat - 3, p.lon, 20) : p }
+        engine.flightChoices = []
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(away)), [])
+        XCTAssertEqual(engine.flightChoices, [])
+        XCTAssertTrue(engine.log.text.contains("fits these points, so it was probably a connection"), engine.log.text)
+        // A long wait at the airport, but the points in the air follow it
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(late(day(), 60))), ["DCA-ORD UAL2 20261030.kml"])
     }
 
     func testTroubleNeverStopsARun() throws {

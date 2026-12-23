@@ -131,7 +131,14 @@ struct RunView: View {
                         .padding(.vertical, 8)
                     }
                 }
-                if !job.flightChoices.isEmpty { choices }
+                if !unsaved.isEmpty {
+                    Text(FlightTrouble.words(unsaved))
+                        .font(.callout)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                }
+                if !toPick.isEmpty { choices }
                 LogView(lines: job.lines)
             }
             .navigationTitle(job.label)
@@ -156,13 +163,20 @@ struct RunView: View {
         }
     }
 
-    /// The flights it could have been: tap the right one to save its path.
+    /// The flights that weren't saved, less those that only need picking below.
+    private var unsaved: [FlightTrouble] { job.flightTroubles.filter { !$0.choose } }
+
+    private var toPick: [FlightChoice] { job.flightChoices + job.flightsLeft }
+
+    /// The flights it could have been: tap the right one to save its path. With two flights to
+    /// pick, the other one's stay for after.
     private var choices: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Which flight were you on?").font(.subheadline.weight(.semibold))
-            ForEach(job.flightChoices, id: \.self) { c in
+            ForEach(toPick, id: \.self) { c in
                 Button {
-                    jobs.run(c.argv, label: "Flight \(c.ident)")
+                    let left = c.others(in: toPick)
+                    jobs.run(c.argv, label: "Flight \(c.ident)")?.flightsLeft = left
                 } label: {
                     HStack {
                         Text(c.ident).fontWeight(.semibold)

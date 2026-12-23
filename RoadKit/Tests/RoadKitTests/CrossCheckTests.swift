@@ -32,7 +32,7 @@ final class CrossCheckTests: EngineTestCase {
 
     /// crosscheck.py's flight_log
     static func flightLog(_ text: String) -> [String] {
-        let keep = ["  Flight", "  It was", "  Left out", "  Note: ", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: "]
+        let keep = ["  Flight", "  It was", "  Left out", "  Note: ", "  If it was", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: "]
         return text.components(separatedBy: "\n").filter { x in
             keep.contains { x.hasPrefix($0) }
                 && (x.lowercased().contains(" fli") || x.range(of: "[A-Z]{3}-[A-Z]{3} ", options: .regularExpression) != nil)

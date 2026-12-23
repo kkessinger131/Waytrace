@@ -1,4 +1,5 @@
 import Foundation
+import RoadKit
 import Combine
 import UIKit
 
@@ -193,11 +194,11 @@ final class DailyRoads: ObservableObject {
         kick()
     }
 
-    /// " Flight saved: IAH-DCA UAL2311 20250604.", or why one wasn't.
+    /// " Flight saved: IAH-DCA UAL2311 20250604.", and why any others weren't.
     private func flightNote(_ job: RoadJob) -> String {
         let saved = job.flights.map { ($0 as NSString).deletingPathExtension }
         return (saved.isEmpty ? "" : " Flight saved: \(saved.joined(separator: ", ")).")
-            + (job.flightTrouble.map { " Flight not saved, \($0)." } ?? "")
+            + (job.flightTroubles.isEmpty ? "" : " " + FlightTrouble.words(job.flightTroubles))
     }
 
     private func note(_ s: String) {

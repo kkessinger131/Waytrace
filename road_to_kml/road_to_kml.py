@@ -2909,8 +2909,16 @@ def _find_flights(hops):
             print(f"  Note: {NO_KEY}")
             continue
         try:
-            flight, positions, choices = road_flights.identify(
+            flight, positions, choices, connection = road_flights.identify(
                 h, key, have=lambda name: os.path.exists(f"{name}.kml"))
+            if flight is None and connection and not choices:
+                print(f"  Note: {connection}, so it was probably a connection. Save each of its flights by number with --flight.")
+                continue
+            if flight is None and connection:
+                print(f"  Note: {connection}, so it may have been a connection: if so, save each of its flights by number with --flight.")
+                print("  If it was a nonstop flight, save the right one with:")
+                road_flights._log_choices(choices, print)
+                continue
             if flight is None:
                 print(f"  Note: {len(choices)} flight(s) could be it, and your points don't settle which. "
                       "Save the right one with:")

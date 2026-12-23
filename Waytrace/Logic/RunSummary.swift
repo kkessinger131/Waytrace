@@ -31,7 +31,11 @@ enum RunSummary {
             } else if t.contains("WARNING: couldn't look this flight up") {
                 problems.append("a flight couldn't be looked up")
             } else if t.contains("flight(s) could be it") {
-                problems.append("more than one flight fits, so pick one")
+                if !problems.contains("more than one flight fits, so pick one") { problems.append("more than one flight fits, so pick one") }
+            } else if t.contains("been a connection: if so,") || t.contains("probably a connection. Save each") {
+                if !problems.contains(where: { $0.hasPrefix("a flight looks like a connection") }) {
+                    problems.append("a flight looks like a connection, so save each of its flights by number")
+                }
             } else if t.hasPrefix("Note: the train ride from") {
                 problems.append("a train ride doesn't fit any track on the map")
             } else if t.contains("WARNING: some TIGER/Line data couldn't be downloaded") {

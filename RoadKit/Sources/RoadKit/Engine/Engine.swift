@@ -128,8 +128,8 @@ public final class RoadToKML: @unchecked Sendable {
     public internal(set) var flightOutputs: [String] = []
     /// Flights that could be one you took, when the run couldn't tell which.
     public internal(set) var flightChoices: [FlightChoice] = []
-    /// What went wrong with the last flight that couldn't be saved, for the app's notes.
-    public internal(set) var flightTrouble: String?
+    /// The flights that couldn't be saved, and why, for the app's notes.
+    public internal(set) var flightTroubles: [FlightTrouble] = []
     /// The trips read by the last --track run (for the app's map).
     public internal(set) var lastTrips: [Trip] = []
 

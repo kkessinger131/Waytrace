@@ -158,10 +158,12 @@ final class RoadJob: ObservableObject, Identifiable {
     @Published var surface = MapSurface()
     @Published var errorLine: String?
     /// The flight paths among `outputs`, the flights to pick from when the run couldn't tell
-    /// which one you took, and why the last one that wasn't saved wasn't.
+    /// which one you took, those still to pick from the run before, and why the ones that
+    /// weren't saved weren't.
     @Published var flights: [String] = []
     @Published var flightChoices: [FlightChoice] = []
-    var flightTrouble: String?
+    @Published var flightsLeft: [FlightChoice] = []
+    @Published var flightTroubles: [FlightTrouble] = []
 
     init(label: String, argv: [String]) {
         self.label = label
@@ -382,7 +384,7 @@ final class RoadJobs: ObservableObject {
                 if let data = try? Data(contentsOf: u), let s = try? MapSurface(kml: data) { surface.merge(s) }
             }
             let outputs = engine.outputs, flights = engine.flightOutputs
-            let choices = engine.flightChoices, trouble = engine.flightTrouble
+            let choices = engine.flightChoices, troubles = engine.flightTroubles
             if surface.isEmpty {                         // only flights: show those
                 for f in flights {
                     if let data = try? Data(contentsOf: outDir.appendingPathComponent(f)), let s = try? MapSurface(kml: data) { surface.merge(s) }
@@ -390,7 +392,7 @@ final class RoadJobs: ObservableObject {
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    (job.flights, job.flightChoices, job.flightTrouble) = (flights, choices, trouble)
+                    (job.flights, job.flightChoices, job.flightTroubles) = (flights, choices, troubles)
                     RoadJobs.shared.finish(job, result, surface, outputs)
                 }
             }

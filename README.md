@@ -418,8 +418,14 @@ matching and batches. It needs a network connection for the map data.
   recorded in the air must also lie along the flight's path, far more closely
   than along any other flight's. If exactly one
   fits, it's saved; if several do, the run lists them and you tap the right
-  one. Points on the plane, in the air or taxiing, never go into the road
-  matching.
+  one (with two flights to pick, the other one's stay after you pick). Two
+  flights or more in one recording are each found, if the phone got a fix where
+  you changed planes. Without one they'd look like one long nonstop: when it
+  took an hour longer than a nonstop does, or no nonstop follows the points in
+  the air, nothing is saved, and the run says it looks like a connection, so
+  you can save each flight by number. The daily map's message names every
+  flight that wasn't saved. Points on the plane, in the air or taxiing, never
+  go into the road matching.
 - **Flight** does the same for one flight by its number and the day it left
   (`--flight`).
 - **Trains** (GPS history › Trips to include, on by default): each stretch that

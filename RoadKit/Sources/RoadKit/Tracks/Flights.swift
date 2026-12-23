@@ -18,9 +18,14 @@ public struct FlightChoice: Equatable, Hashable, Sendable {
     public let dest: String
     /// "11:00 to 11:50"
     public let times: String
+    /// The flight you took that this could be: one choice of each group is right.
+    public internal(set) var group = ""
 
     /// The command line that saves it.
     public var argv: [String] { ["--flight", ident, "--date", day, "--from", origin, "--to", dest] }
+
+    /// The choices still to make once this one is made: those for the other flights you took.
+    public func others(in all: [FlightChoice]) -> [FlightChoice] { all.filter { $0.group != group } }
 }
 
 /// A flight in GPS history: the last and first points on the ground, and those in the air.
@@ -31,6 +36,39 @@ struct Hop {
     let start: TrackPoint, end: TrackPoint
     let air: [TrackPoint]
     let origins: [Airport], dests: [Airport]
+}
+
+/// Flights in GPS history that weren't saved, and why, for the app's notes.
+public struct FlightTrouble: Equatable, Sendable {
+    /// "DCA to ORD"
+    public let flight: String
+    public let reason: String
+    /// It only takes picking one of the run's `flightChoices`.
+    public let choose: Bool
+
+    public init(_ flight: String, _ reason: String, choose: Bool = false) {
+        (self.flight, self.reason, self.choose) = (flight, reason, choose)
+    }
+
+    /// "Flight not saved. DCA to ORD: ...", with every flight, and those with the same reason together.
+    public static func words(_ all: [FlightTrouble]) -> String {
+        if all.isEmpty { return "" }
+        var reasons: [String] = []
+        for t in all where !reasons.contains(t.reason) { reasons.append(t.reason) }
+        return (all.count == 1 ? "Flight not saved." : "\(all.count) flights not saved.") + reasons.map { r in
+            " " + all.filter { $0.reason == r }.map(\.flight).joined(separator: " and ") + ": \(r)."
+        }.joined()
+    }
+}
+
+/// What a hop was (road_flights.py's Found): the flight and its positions (nil if it's saved already)
+/// when it's certain, else the flights it could have been. `connection` says why it may have been two
+/// flights or more, with no point on the ground between them.
+struct Found {
+    var flight: Flight?
+    var positions: [FlightPosition]?
+    var choices: [FlightChoice] = []
+    var connection = ""
 }
 
 /// One flight of an AeroAPI answer.
@@ -96,10 +134,17 @@ enum Flights {
     static let partMinM = 20_000.0
     static let airportM = 8_000.0, airportFarM = 40_000.0
     static let timeSlop: TimeInterval = 5 * 60
-    static let looseS = 3.0 * 3600
+    /// Longer than a nonstop by this much may have been a connection.
+    static let connectS = 60.0 * 60
+    /// A slow nonstop: this fast (m/s), plus this long to climb and land.
+    static let nonstopMS = 180.0, nonstopExtraS = 30.0 * 60
+    /// This soon after take-off or before landing, flights to elsewhere look alike.
+    static let soonS = 20.0 * 60
     static let fitM = 15_000.0
     /// ...and another flight's more than twice as far off, plus this.
     static let clearM = 500.0
+    /// This close all along, it's the same plane: others keep a minute (miles) apart.
+    static let sameM = 1000.0
     /// Faster than this (m/s) at the airport is the plane taxiing; walking this far (m) says you're
     /// off the plane, or not on it yet.
     static let walkSpeed = 2.5, walkM = 150.0
@@ -293,20 +338,51 @@ enum Flights {
         return run[last]
     }
 
-    /// fits: do the points recorded in the air follow this track? nil if there's nothing to go on.
-    static func distanceOff(_ hop: Hop, _ track: [FlightPosition]) -> Double? {
+    /// How far the points recorded in the air are from this flight's track, in metres (the median),
+    /// and whether they all fit it: every stretch of them, not only most. The distance is nil if
+    /// there's nothing to go on.
+    static func distanceOff(_ hop: Hop, _ flight: Flight, _ track: [FlightPosition]) -> (off: Double?, whole: Bool) {
         let line = track.filter { $0.time != nil }
-        var off: [Double] = []
-        for k in stride(from: 0, to: hop.air.count, by: max(1, hop.air.count / 50)) {
-            let p = hop.air[k], t = p.t!.date
-            for (a, b) in zip(line, line.dropFirst()) where a.time! <= t && t <= b.time! && b.time!.timeIntervalSince(a.time!) <= 300 {
-                let span = b.time!.timeIntervalSince(a.time!)
-                let f = span > 0 ? t.timeIntervalSince(a.time!) / span : 0
-                off.append(Tracks.haversine(p.lat, p.lon, a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f))
-                break
+        func off(_ points: [TrackPoint], _ most: Int) -> Double? {
+            var away: [Double] = []
+            for k in stride(from: 0, to: points.count, by: max(1, points.count / most)) {
+                let p = points[k], t = p.t!.date
+                if !wasUp(flight, t) {                   // flying, and this flight wasn't
+                    away.append(.infinity)
+                    continue
+                }
+                for (a, b) in zip(line, line.dropFirst()) where a.time! <= t && t <= b.time! && b.time!.timeIntervalSince(a.time!) <= 300 {
+                    let span = b.time!.timeIntervalSince(a.time!)
+                    let f = span > 0 ? t.timeIntervalSince(a.time!) / span : 0
+                    away.append(Tracks.haversine(p.lat, p.lon, a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f))
+                    break
+                }
             }
+            return away.isEmpty ? nil : away.sorted()[away.count / 2]
         }
-        return off.isEmpty ? nil : off.sorted()[off.count / 2]
+        var stretches: [[TrackPoint]] = hop.air.isEmpty ? [] : [[hop.air[0]]]
+        for (a, b) in zip(hop.air, hop.air.dropFirst()) {
+            if b.t!.date.timeIntervalSince(a.t!.date) > lullS { stretches.append([]) }
+            stretches[stretches.count - 1].append(b)
+        }
+        return (off(hop.air, 50), stretches.allSatisfy { (off($0, 15) ?? 0) <= fitM })
+    }
+
+    /// Was this flight in the air then, give or take?
+    static func wasUp(_ f: Flight, _ t: Date) -> Bool {
+        f.off!.addingTimeInterval(-timeSlop) <= t && t <= f.on!.addingTimeInterval(timeSlop)
+    }
+
+    /// About how long a nonstop flight takes, on the slow side.
+    static func nonstopS(_ hop: Hop) -> TimeInterval {
+        nonstopExtraS + Tracks.haversine(hop.start.lat, hop.start.lon, hop.end.lat, hop.end.lon) / nonstopMS
+    }
+
+    /// Were all the points in the air recorded just after take-off, or all just before landing? A
+    /// flight to somewhere else that left (or landed) about then would fit them too.
+    static func oneEnd(_ hop: Hop, _ f: Flight) -> Bool {
+        hop.air.allSatisfy { $0.t!.date.timeIntervalSince(f.off!) < soonS }
+            != hop.air.allSatisfy { f.on!.timeIntervalSince($0.t!.date) < soonS }
     }
 }
 
@@ -356,11 +432,15 @@ extension RoadToKML {
         return pos
     }
 
-    private func logChoices(_ choices: [FlightChoice]) {
+    private func logChoices(_ choices: [FlightChoice], group: String) {
         for c in choices {
             log("    \(c.origin)-\(c.dest) \(c.ident)  \(c.times)  (--flight \(c.ident) --date \(c.day) --from \(c.origin) --to \(c.dest))")
         }
-        flightChoices += choices
+        flightChoices += choices.map { c in
+            var c = c
+            c.group = group
+            return c
+        }
     }
 
     /// _save_flight
@@ -417,7 +497,7 @@ extension RoadToKML {
             let (flight, choices) = try flightByNumber(ident, day, from: Py.strip(o.clipFrom), to: Py.strip(o.clipTo))
             guard let flight else {
                 log("  \(ident) flew \(choices.count) legs on \(day). Say which with --from and --to:")
-                logChoices(choices)
+                logChoices(choices, group: "\(ident) \(day)")
                 throw fail("More than one flight fits.")
             }
             log("  \(flight.name), \(flight.times)")
@@ -429,9 +509,8 @@ extension RoadToKML {
         return output
     }
 
-    /// identify: which flight a hop was, with its positions (nil if it's saved already), or
-    /// the flights it could have been.
-    private func identify(_ hop: Hop) throws -> (Flight?, [FlightPosition]?, [FlightChoice]) {
+    /// identify: which flight a hop was.
+    private func identify(_ hop: Hop) throws -> Found {
         let now = today()
         let t0 = hop.start.t!.date, t1 = hop.end.t!.date
         if t1 <= now.addingTimeInterval(-Flights.maxAge) { throw FlightError("it was \(Flights.tooOld)") }
@@ -456,29 +535,41 @@ extension RoadToKML {
         func spare(_ f: Flight) -> Double { t1.timeIntervalSince(t0) - f.on!.timeIntervalSince(f.off!) }
         let found = seen.values.sorted { (spare($0), $0.id) < (spare($1), $1.id) }
         if found.isEmpty {
-            throw FlightError(flying ? "FlightAware doesn't have its landing yet; run this again in a while"
-                : "FlightAware has no nonstop flight between those airports at that time (a private flight, or a "
-                    + "connection with the phone off?)")
+            if flying { throw FlightError("FlightAware doesn't have its landing yet; run this again in a while") }
+            let none = "FlightAware has no nonstop flight between those airports at that time"
+            if t1.timeIntervalSince(t0) >= Flights.nonstopS(hop) + Flights.connectS { return Found(connection: none) }
+            throw FlightError(none + " (a private flight, or another airport nearby?)")
         }
-        if found.count == 1 && flightSaved(found[0]) { return (found[0], nil, []) }
-        let choices = found.sorted { ($0.off!, $0.id) < ($1.off!, $1.id) }.map(\.choice)
+        func could(_ fs: [Flight]) -> [FlightChoice] { fs.sorted { ($0.off!, $0.id) < ($1.off!, $1.id) }.map(\.choice) }
+        if found.count == 1 && flightSaved(found[0]) { return Found(flight: found[0]) }
+        // Two flights take at least connectS longer than one. So does one after a long wait without GPS.
+        let extra = Int((spare(found[0]) / 60).rounded(.down))
+        let longer = spare(found[0]) >= Flights.connectS ? "it took \(extra / 60) h \(extra % 60) min longer than a nonstop flight" : ""
         if !hop.air.isEmpty {
-            var close: [(off: Double, flight: Flight, track: [FlightPosition])] = []
-            for f in found.prefix(4) {
+            // those that were flying when most of the points in the air were recorded
+            let flown = found.filter { f in 2 * hop.air.filter { Flights.wasUp(f, $0.t!.date) }.count >= hop.air.count }
+            var close: [(off: Double, flight: Flight, track: [FlightPosition], whole: Bool)] = []
+            for f in flown.prefix(4) {
                 let track = try flightTrack(f)
-                if let off = Flights.distanceOff(hop, track) ?? (found.count == 1 ? 0 : nil), off <= Flights.fitM {
-                    close.append((off, f, track))
+                let (away, whole) = Flights.distanceOff(hop, f, track)
+                if let off = away ?? (found.count == 1 && longer.isEmpty ? 0 : nil), off <= Flights.fitM {
+                    close.append((off, f, track, whole))
                 }
             }
             close.sort { $0.off < $1.off }
             // Flights a minute or two apart fly nearly the same path: the right one is far closer.
-            if let best = close.first, close.count == 1 || close[1].off > 2 * best.off + Flights.clearM {
-                return (best.flight, best.track, [])
+            if let best = close.first, close.count == 1 || close[1].off > 2 * best.off + Flights.clearM, best.whole,
+               best.off <= Flights.sameM || longer.isEmpty || !Flights.oneEnd(hop, best.flight) {
+                return Found(flight: best.flight, positions: best.track)
             }
-            return (nil, nil, choices)
+            if !longer.isEmpty {
+                let left = close.map(\.flight) + flown.dropFirst(4)
+                return Found(choices: could(left), connection: left.isEmpty ? "no nonstop flight between those airports fits these points" : longer)
+            }
+            return Found(choices: could(found))
         }
-        if found.count == 1 && spare(found[0]) <= Flights.looseS { return (found[0], try flightTrack(found[0]), []) }
-        return (nil, nil, choices)
+        if found.count == 1 && longer.isEmpty { return Found(flight: found[0], positions: try flightTrack(found[0])) }
+        return Found(choices: could(found), connection: longer)
     }
 
     private func flightSaved(_ f: Flight) -> Bool { FileManager.default.fileExists(atPath: outputURL("\(f.name).kml").path) }
@@ -501,32 +592,45 @@ extension RoadToKML {
             if h.origins.isEmpty {
                 log("\n  Flight: to \(h.dests[0].iata), landed by \(b.format("yyyy-MM-dd HH:mm")), but already in the air where these points begin.")
                 log("  Note: to find that flight, add the recording from before with --before, or save it by number with --flight.")
-                flightTrouble = "a flight to \(h.dests[0].iata) took off before this recording began, so save it with Flight in the Roads tab"
+                flightTroubles.append(FlightTrouble("To \(h.dests[0].iata)", "it took off before this recording began, so save it with Flight in the Roads tab"))
                 continue
             }
-            log("\n  Flight: \(h.origins[0].iata) to \(h.dests[0].iata), between \(a.format("yyyy-MM-dd HH:mm")) and \(b.format("HH:mm")).")
+            let route = "\(h.origins[0].iata) to \(h.dests[0].iata)", group = "\(route) \(a.format("yyyy-MM-dd HH:mm"))"
+            log("\n  Flight: \(route), between \(a.format("yyyy-MM-dd HH:mm")) and \(b.format("HH:mm")).")
             if flightAwareKey.isEmpty {
                 log("  Note: \(RoadToKML.noFlightKey)")
-                flightTrouble = "\(h.origins[0].iata) to \(h.dests[0].iata): add a FlightAware key in the Roads tab's Settings to save its path"
+                flightTroubles.append(FlightTrouble(route, "add a FlightAware key in the Roads tab's Settings to save the path"))
                 continue
             }
             do {
-                let (flight, positions, choices) = try identify(h)
-                guard let flight else {
+                let found = try identify(h)
+                let choices = found.choices
+                if found.flight == nil && !found.connection.isEmpty {
+                    if choices.isEmpty {
+                        log("  Note: \(found.connection), so it was probably a connection. Save each of its flights by number with --flight.")
+                    } else {
+                        log("  Note: \(found.connection), so it may have been a connection: if so, save each of its flights by number with --flight.")
+                        log("  If it was a nonstop flight, save the right one with:")
+                        logChoices(choices, group: group)
+                    }
+                    flightTroubles.append(FlightTrouble(route, "it \(choices.isEmpty ? "was probably" : "may have been") a connection, so save each of its flights with Flight in the Roads tab"))
+                    continue
+                }
+                guard let flight = found.flight else {
                     log("  Note: \(choices.count) flight(s) could be it, and your points don't settle which. Save the right one with:")
-                    logChoices(choices)
-                    flightTrouble = "\(h.origins[0].iata) to \(h.dests[0].iata): it could be \(choices.map(\.ident).joined(separator: " or ")), so save the right one with Flight in the Roads tab"
+                    logChoices(choices, group: group)
+                    flightTroubles.append(FlightTrouble(route, "it could be \(choices.map(\.ident).joined(separator: " or ")), so save the right one with Flight in the Roads tab", choose: true))
                     continue
                 }
                 log("  It was \(flight.name), \(flight.times).")
-                guard let positions, !flightSaved(flight) else {
+                guard let positions = found.positions, !flightSaved(flight) else {
                     log("  Its path is already in the folder.")
                     continue
                 }
                 saved.append(try saveFlight(flight, positions))
             } catch let e as FlightError {
                 log("  WARNING: couldn't look this flight up: \(e).")
-                flightTrouble = "\(h.origins[0].iata) to \(h.dests[0].iata): \(e)"
+                flightTroubles.append(FlightTrouble(route, "\(e)"))
             }
         }
         return saved

@@ -1918,6 +1918,8 @@ FA_FLIGHTS = [
     fa_flight("SWA528", "DCA", "ORD", utc(29, 17, 0), utc(29, 18, 55)),
     fa_flight("AAL2177", "DFW", "SFO", utc(30, 21, 0), utc(31, 0, 40)),
     fa_flight("UAL88", "DFW", "SFO", utc(30, 3, 0), utc(30, 6, 40)),
+    # leaves with UAL512, and gets there before the ones who change planes at ORD (connection_day)
+    fa_flight("UAL7", "DCA", "SFO", utc(30, 15, 0), utc(30, 20, 30)),
     fa_flight("UAL99", "ORD", "SFO", utc(31, 9, 0), None),
 ]
 
@@ -2010,6 +2012,16 @@ def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True, taxiin
         pts += taxi(on + 40, ord_[1] + 0.004, ord_[2] + 0.012, -0.5, 0, ["automotive"] * 4 + ["walking"] * 2 + ["cycling"] * 4)
     pts += [(on + late + 20 * i, ord_[1] - 0.0002 * i, ord_[2] + 0.012, 10.0, "walking") for i in range(12)]
     return pts
+
+
+def connection_day(seen=0, wait=1200):
+    """UAL512 to ORD, then a flight to SFO, with no fix at ORD: a point every 20 s for the first
+    `seen` minutes, and none after that until SFO."""
+    dca, sfo = FA_AIRPORTS["DCA"], FA_AIRPORTS["SFO"]
+    off, land = ((utc(*t) - T_DAY).total_seconds() for t in ((30, 15, 0), (30, 22, 0)))
+    pts = [(off - wait - 300 + 30 * i, dca[1] + 0.0003 * i, dca[2] - 0.004, 12.0, "walking") for i in range(8)]
+    pts += [(off + 20 * i, *fly("DCA", "ORD", i / 330)[:2], 20.0, "stationary") for i in range(3 * seen)]
+    return pts + [(land + 900 + 20 * i, sfo[1] - 0.0002 * i, sfo[2], 10.0, "walking") for i in range(12)]
 
 
 # ---------------------------------------------------------------------------
@@ -2335,8 +2347,9 @@ class FlightTests(TempDirTest):
 
     def which(self, pts):
         hop, = rf.find_hops(self.points(pts))
-        flight, track, choices = rf.identify(hop, "k", log=lambda s: None)
-        return rf.flight_name(flight) if flight else None, [c.ident for c in choices]
+        found = rf.identify(hop, "k", log=lambda s: None)
+        self.why = found.connection
+        return rf.flight_name(found.flight) if found.flight else None, [c.ident for c in found.choices]
 
     def test_taxiing_is_left_out_of_the_roads(self):
         day = flight_day(taxiing=True)
@@ -2385,6 +2398,28 @@ class FlightTests(TempDirTest):
 
     def test_too_much_spare_time_is_a_guess(self):
         self.assertEqual(self.which(flight_day("UAL512", air=False, wait=4 * 3600, drive=False)), (None, ["UAL512"]))
+        self.assertEqual(self.why, "it took 4 h 16 min longer than a nonstop flight")
+        self.assertEqual(self.which(flight_day("UAL512", wait=4 * 3600, drive=False)), ("DCA-ORD UAL512 20261030", []),
+                         "points in the air settle it")
+        only = [p for p in flight_day("UAL512", wait=4 * 3600, drive=False)
+                if not 600 < p[0] - (utc(30, 15, 0) - T_DAY).total_seconds() < 6600]
+        self.assertEqual(self.which(only), ("DCA-ORD UAL512 20261030", []), "even a few, as they follow it closely")
+
+    def test_a_connection_with_no_fix_between(self):
+        # UAL7, nonstop, left at the same minute and landed before them: never taken for it.
+        self.assertEqual(self.which(connection_day()), (None, ["UAL7"]))
+        self.assertEqual(self.why, "it took 2 h 6 min longer than a nonstop flight")
+        self.assertEqual(self.which(connection_day(4)), (None, ["UAL7"]), "just after take-off it could be either")
+        self.assertEqual(self.which(connection_day(90)), (None, []))
+        self.assertEqual(self.why, "no nonstop flight between those airports fits these points")
+        # points on both flights, far more on the one that UAL7 left with
+        hop, = rf.find_hops(self.points(connection_day(4)))
+        late = [rt.TrackPoint(utc(30, 21, 50 + i), 37.9, -121.4 - 0.1 * i, 20.0, None, "x") for i in range(3)]
+        f = next(f for f in FA_FLIGHTS if f["ident"] == "UAL7")
+        track = self.fa.track(f["fa_flight_id"])["positions"]
+        off, whole = rf.distance_off(hop._replace(air=hop.air + late), f, track)
+        self.assertLess(off, rf.FIT_M)
+        self.assertFalse(whole, "it had landed by the last ones")
 
     # -- whole runs
 
@@ -2449,6 +2484,27 @@ class FlightTests(TempDirTest):
         finally:
             rt.local_date = real
 
+    def test_no_nonstop_flight_at_all(self):
+        # DFW to ORD isn't among FA_FLIGHTS. A quick hop isn't a connection; a slow one must be.
+        a, b = FA_AIRPORTS["DFW"], FA_AIRPORTS["ORD"]
+        for hours, words in ((3, "another airport nearby?"), (5, "so it was probably a connection")):
+            write_recording("rec.csv", [(0, *a[1:3]), (60, *a[1:3]), (60 + 3600 * hours, *b[1:3]), (120 + 3600 * hours, *b[1:3])])
+            out = run_main(["--track", "rec.csv", "--flights", "--line-only"])[1]
+            self.assertIn("Flight: DFW to ORD", out)
+            self.assertIn("FlightAware has no nonstop flight between those airports at that time", out)
+            self.assertIn(words, out)
+
+    def test_a_connection_run(self):
+        for seen, words in ((0, "it took 2 h 6 min longer than a nonstop flight, so it may have been a connection"),
+                            (90, "no nonstop flight between those airports fits these points, so it was probably a connection")):
+            write_recording("rec.csv", connection_day(seen))
+            code, out, _ = run_main(["--track", "rec.csv", "--flights", "--line-only"])
+            self.assertEqual(code, 0, out)
+            self.assertIn("Flight: DCA to SFO, between", out)
+            self.assertIn(words, out)
+            self.assertEqual("If it was a nonstop flight" in out, seen == 0)
+            self.assertEqual([f for f in os.listdir(".") if f.startswith("DCA-")], [])
+
     def test_trouble_never_stops_the_roads(self):
         write_recording("rec.csv", flight_day())
         for fail, words in (([(401, {"title": "Invalid API key"})], "didn't accept the AeroAPI key"),
@@ -2499,7 +2555,7 @@ class FlightTests(TempDirTest):
         for argv, words in ((["UA99", "2026-10-31"], "hasn't landed yet"),
                             (["UA512", "2026-10-15"], "too long ago"),
                             (["UA512", "2026-11-05"], "hasn't happened yet"),
-                            (["UA7", "2026-10-30"], "has no flight UAL7"),
+                            (["UA8", "2026-10-30"], "has no flight UAL8"),
                             (["UA512", "2026-10-29"], "it has DCA-ORD on 2026-10-30")):
             code, out, _ = run_main(["--flight", argv[0], "--date", argv[1]])
             self.assertEqual(code, 1, out)

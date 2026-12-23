@@ -218,6 +218,11 @@ final class RunSummaryTests: XCTestCase {
         let none = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
                                    log: ["  WARNING: couldn't look this flight up: FlightAware said no."], outputs: ["a.kml"])
         XCTAssertTrue(none.body.hasSuffix("Problems: a flight couldn't be looked up."), none.body)
+        let changed = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil, log: [
+            "  Note: it took 2 h 6 min longer than a nonstop flight, so it may have been a connection: if so, save each of its flights by number with --flight.",
+            "  Note: no nonstop flight between those airports fits these points, so it was probably a connection. Save each of its flights by number with --flight.",
+        ], outputs: ["a.kml"])
+        XCTAssertTrue(changed.body.hasSuffix("Problems: a flight looks like a connection, so save each of its flights by number."), changed.body)
     }
 
     func testTrains() {
