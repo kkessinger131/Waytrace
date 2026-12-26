@@ -112,7 +112,7 @@ final class DefaultsAndVersionTests: XCTestCase {
     func testNewDefaults() {
         XCTAssertEqual(SamplingPolicy.defaults.interval, 10)
         XCTAssertEqual(SamplingPolicy.defaults.minDistance, 10)
-        XCTAssertEqual(SamplingPolicy.defaultsSummary, "10 s, 10 m, ±50 m, drift guard on, rest after 5 min")
+        XCTAssertEqual(SamplingPolicy.defaultsSummary, "10 s, 10 m, ±50 m, drift guard on, rest after 4 min")
     }
 
     func testOldDefaultsMoveToTheNewOnes() {
@@ -125,6 +125,11 @@ final class DefaultsAndVersionTests: XCTestCase {
                        "never set: the new defaults apply anyway")
         XCTAssertEqual(SamplingPolicy.migration(storedInterval: 15, storedMinDistance: 20, version: 2), [:],
                        "only once: 15 s chosen after the update stays")
+        XCTAssertEqual(SamplingPolicy.migration(storedInterval: 15, storedMinDistance: 20, storedRestAfter: 5, version: 2),
+                       [k.restAfterMinutes: 4], "the GPS now rests after 4 minutes")
+        XCTAssertEqual(SamplingPolicy.migration(storedInterval: nil, storedMinDistance: nil, storedRestAfter: 10, version: 2), [:])
+        XCTAssertEqual(SamplingPolicy.migration(storedInterval: nil, storedMinDistance: nil, storedRestAfter: 5, version: 3), [:],
+                       "only once: 5 minutes chosen after the update stays")
     }
 
     func testVersionText() {

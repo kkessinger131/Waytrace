@@ -19,7 +19,7 @@ import UIKit
 /// - When you stay in one place for a while, the GPS rests (StillnessDetector): Core Location
 ///   keeps running at cell-tower accuracy, which keeps the app alive exactly as before, and
 ///   the GPS comes back the moment the motion coprocessor, the step counter, a geofence or a
-///   GPS check every 3 minutes says you're moving.
+///   GPS check every 5 minutes says you're moving. Without a signal it only looks now and then.
 @MainActor
 final class LocationRecorder: NSObject, ObservableObject {
     static let shared = LocationRecorder()
@@ -46,6 +46,8 @@ final class LocationRecorder: NSObject, ObservableObject {
     @Published var message: String?
     /// When the GPS started resting (nil while it's on).
     @Published private(set) var restingSince: Date?
+    /// When the signal went (nil while there is one).
+    @Published private(set) var lostSince: Date?
     /// The last rest or wake, for the status card ("GPS woke at 14:02: 12 steps").
     @Published private(set) var restNote: String?
     /// Shown after the recording picked up again from a gap ("Resumed at 14:31 after…").
@@ -75,6 +77,8 @@ final class LocationRecorder: NSObject, ObservableObject {
     private let motion = MotionWatch()
     private var stillness: StillnessDetector?
     private var tickTimer: Timer?
+    /// Ends a look or a GPS check on time (the tick comes only every 15 s).
+    private var dueTimer: Timer?
     private var liveBackup = LiveBackup(last: .distantPast)
     /// Warns you if Waytrace stops running during a recording.
     private lazy var watchdog = UserDefaults.standard.data(forKey: Key.watchdog)
@@ -249,6 +253,7 @@ final class LocationRecorder: NSObject, ObservableObject {
             log.rests[i].to = lastAlive > .distantPast ? lastAlive : now
             log.rests[i].wokeBy = "recording interrupted"
         }
+        log.signalFound(at: lastAlive > .distantPast ? lastAlive : now)
         if lastAlive > .distantPast, now.timeIntervalSince(lastAlive) >= RecordingLog.minGap {
             let cause = Interruption.cause(last: beat, bootNow: Self.bootTime(), expiryNow: launchExpiry,
                                            buildNow: Self.build, waitedForLocationAccess: waited, now: now)
@@ -386,6 +391,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         guard policy.restWhenStill else { return }
         var config = StillnessDetector.Config()
         config.restAfter = policy.restAfterMinutes * 60
+        config.usableAccuracy = policy.usableAccuracy
         stillness = StillnessDetector(config: config, motionAvailable: MotionWatch.isAvailable, now: Date())
         motion.start(onActivity: { reading, at in
             LocationRecorder.shared.motionReading(reading, at: at)
@@ -397,14 +403,16 @@ final class LocationRecorder: NSObject, ObservableObject {
     private func stopRestWatch() {
         tickTimer?.invalidate()
         tickTimer = nil
+        dueTimer?.invalidate()
+        dueTimer = nil
         motion.stop()
-        if stillness?.isResting == true {
-            setPrecise()
-            log.restEnded(at: Date(), wokeBy: "recording stopped")
-        }
+        if gpsIsOff { setPrecise() }
+        log.restEnded(at: Date(), wokeBy: "recording stopped")
+        log.signalFound(at: Date())
         stillness = nil
         stopRestRegion()
         restingSince = nil
+        lostSince = nil
     }
 
     private func tick() {
@@ -412,16 +420,23 @@ final class LocationRecorder: NSObject, ObservableObject {
         writeHeartbeat()
         putOffWarning()
         noteBattery()
-        if let e = stillness?.tick(Date()) { handle(e) }
+        tickStillness()
         backUpInProgress()
         DailyRoads.shared.tick()
     }
+
+    private func tickStillness() {
+        if let e = stillness?.tick(Date()) { handle(e) }
+    }
+
+    /// Resting, or no signal: at most a short look now and then.
+    private var gpsIsOff: Bool { stillness?.isResting == true || stillness?.isLost == true }
 
     // MARK: - Telling you when something stops the recording
 
     /// Keeps the warning that Waytrace stopped running ahead of now (see Watchdog).
     private func putOffWarning() {
-        guard let ahead = watchdog.tick(now: Date(), resting: stillness?.isResting == true) else { return }
+        guard let ahead = watchdog.tick(now: Date(), resting: gpsIsOff) else { return }
         Notifier.shared.setWatchdog(after: ahead)
         if let d = try? JSONEncoder().encode(watchdog) { UserDefaults.standard.set(d, forKey: Key.watchdog) }
     }
@@ -475,21 +490,45 @@ final class LocationRecorder: NSObject, ObservableObject {
 
     private func handle(_ event: StillnessDetector.Event) {
         let clock = Date().formatted(date: .omitted, time: .shortened)
+        defer { scheduleDue() }
         switch event {
         case .rest:
             setCoarse()
             restingSince = Date()
+            lostSince = nil
+            log.signalFound(at: Date())
             log.restStarted(at: Date())
             noteBattery(force: true)
             if let url = sessionURL { log.save(for: url) }
             restNote = "GPS resting since \(clock): you've stayed in one place."
             startRestRegion()
-        case .startCheck:
-            setPrecise()
-        case .endCheck:
+        case .startCheck, .startLook:
+            setPrecise(evenWithoutAMove: true)
+        case .endCheck, .endLook:
             setCoarse()
+        case .probe:
+            setPrecise(evenWithoutAMove: true)
+        case .probeOver:
+            setPrecise()
+        case .lost:
+            setCoarse()
+            signalLost()
+        case .lookAfterRest(let reason):
+            setPrecise(evenWithoutAMove: true)
+            restingSince = nil
+            log.restEnded(at: Date(), wokeBy: reason)
+            stopRestRegion()
+            signalLost()
+        case .found:
+            setPrecise()
+            if let since = lostSince {
+                restNote = "GPS signal back at \(clock) after \(max(1, Int(Date().timeIntervalSince(since) / 60))) min."
+            }
+            signalOver()
+            sampleAfresh()
         case .wake(let reason):
             setPrecise()
+            signalOver()
             if let since = restingSince {
                 let mins = Int(Date().timeIntervalSince(since) / 60)
                 restNote = "GPS woke at \(clock) after resting \(mins) min (\(reason))."
@@ -501,11 +540,39 @@ final class LocationRecorder: NSObject, ObservableObject {
             noteBattery(force: true)
             if let url = sessionURL { log.save(for: url) }
             stopRestRegion()
-            turns.reset()
-            // Start sampling afresh: the next good fix is saved straight away.
-            updatesStartedAt = Date()
-            nextAttemptAt = .distantPast
-            windowBest = nil
+            sampleAfresh()
+        }
+    }
+
+    private func signalLost() {
+        lostSince = Date()
+        log.signalLost(at: Date())
+        noteBattery(force: true)
+        if let url = sessionURL { log.save(for: url) }
+    }
+
+    private func signalOver() {
+        guard lostSince != nil else { return }
+        lostSince = nil
+        log.signalFound(at: Date())
+        noteBattery(force: true)
+        if let url = sessionURL { log.save(for: url) }
+    }
+
+    /// The next good fix is saved straight away.
+    private func sampleAfresh() {
+        turns.reset()
+        updatesStartedAt = Date()
+        nextAttemptAt = .distantPast
+        windowBest = nil
+    }
+
+    private func scheduleDue() {
+        dueTimer?.invalidate()
+        dueTimer = nil
+        guard let due = stillness?.nextDue else { return }
+        dueTimer = Timer.scheduledTimer(withTimeInterval: max(0.5, due.timeIntervalSinceNow), repeats: false) { _ in
+            MainActor.assumeIsolated { LocationRecorder.shared.tickStillness() }
         }
     }
 
@@ -516,9 +583,11 @@ final class LocationRecorder: NSObject, ObservableObject {
         manager.distanceFilter = 100
     }
 
-    private func setPrecise() {
+    /// `evenWithoutAMove`: for a look, a check or a probe, so a position comes even if you
+    /// haven't moved since the last one.
+    private func setPrecise(evenWithoutAMove: Bool = false) {
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = policy.platformDistanceFilter > 0 ? policy.platformDistanceFilter : kCLDistanceFilterNone
+        manager.distanceFilter = evenWithoutAMove ? kCLDistanceFilterNone : policy.platformDistanceFilter > 0 ? policy.platformDistanceFilter : kCLDistanceFilterNone
     }
 
     /// A geofence around the resting spot (needs "Always"). iOS watches it even while the
@@ -606,7 +675,7 @@ final class LocationRecorder: NSObject, ObservableObject {
                     // A rough cell-tower position woke the GPS: wait for a sharp one to save.
                     if case .wake = e, location.horizontalAccuracy > (stillness?.config.goodAccuracy ?? 100) { continue }
                 }
-                if stillness?.isResting == true { continue }   // nothing is saved while resting
+                if gpsIsOff { continue }        // nothing is saved while resting, or from a rough position
                 // Just after waking, iOS may still hand over a cell-tower position.
                 if location.horizontalAccuracy > 1000 { continue }
             }
@@ -639,7 +708,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         }
         // Only drive the on-screen readout when someone can see it (and not with the rough
         // positions that come in while the GPS rests).
-        if UIApplication.shared.applicationState != .background, stillness?.isResting != true,
+        if UIApplication.shared.applicationState != .background, !gpsIsOff,
            let fix = latestFix, fix.horizontalAccuracy <= 1000 {
             lastFix = fix
         }

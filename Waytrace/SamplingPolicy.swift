@@ -17,12 +17,15 @@ struct SamplingPolicy: Equatable, Sendable {
     /// Let the GPS rest while you stay in one place (see StillnessDetector).
     var restWhenStill: Bool = true
     /// Minutes of stillness before it rests.
-    var restAfterMinutes: Double = 5
+    var restAfterMinutes: Double = 4
 
     /// The distance a fix must exceed (from the last saved point) to be saved.
     func requiredMove(forAccuracy accuracy: Double) -> Double {
         driftGuard ? max(minDistance, accuracy) : minDistance
     }
+
+    /// A fix this good shows there's a GPS signal (see StillnessDetector): about what can be saved.
+    var usableAccuracy: Double { maxAccuracy > 0 ? min(100, max(20, maxAccuracy)) : 100 }
 
     /// Distance filter handed to Core Location. While you stand still, iOS stops waking the
     /// app at all, which is most of the "lightweight" part. It stays well below `minDistance`
@@ -38,7 +41,7 @@ struct SamplingPolicy: Equatable, Sendable {
 
     static let defaults = SamplingPolicy(interval: 10, minDistance: 10, maxAccuracy: 50,
                                          splitAtMidnight: true, driftGuard: true,
-                                         restWhenStill: true, restAfterMinutes: 5)
+                                         restWhenStill: true, restAfterMinutes: 4)
 
     enum Key {
         static let interval = "sampling.interval"
@@ -55,19 +58,24 @@ struct SamplingPolicy: Equatable, Sendable {
     /// (never changed, or put back with "Restore defaults") moves to the new ones once;
     /// anything else someone chose is left alone.
     static let previousDefaults = (interval: 15.0, minDistance: 20.0)
-    static let defaultsVersion = 2
+    /// The GPS rested after 5 minutes before version 3; handled the same way.
+    static let previousRestAfterMinutes = 5.0
+    static let defaultsVersion = 3
 
     /// The values to store so a phone on the old defaults gets the new ones. Empty when
     /// nothing should change.
-    static func migration(storedInterval: Double?, storedMinDistance: Double?, version: Int) -> [String: Double] {
-        guard version < defaultsVersion else { return [:] }
+    static func migration(storedInterval: Double?, storedMinDistance: Double?, storedRestAfter: Double? = nil,
+                          version: Int) -> [String: Double] {
         var out: [String: Double] = [:]
-        if storedInterval == previousDefaults.interval { out[Key.interval] = defaults.interval }
-        if storedMinDistance == previousDefaults.minDistance { out[Key.minDistance] = defaults.minDistance }
+        if version < 2 {
+            if storedInterval == previousDefaults.interval { out[Key.interval] = defaults.interval }
+            if storedMinDistance == previousDefaults.minDistance { out[Key.minDistance] = defaults.minDistance }
+        }
+        if version < 3, storedRestAfter == previousRestAfterMinutes { out[Key.restAfterMinutes] = defaults.restAfterMinutes }
         return out
     }
 
-    /// "10 s, 10 m, ±50 m, drift guard on, rest after 5 min"
+    /// "10 s, 10 m, ±50 m, drift guard on, rest after 4 min"
     static var defaultsSummary: String {
         let d = defaults
         return "\(Int(d.interval)) s, \(Int(d.minDistance)) m, ±\(Int(d.maxAccuracy)) m, drift guard \(d.driftGuard ? "on" : "off"), rest after \(Int(d.restAfterMinutes)) min"
@@ -86,6 +94,7 @@ struct SamplingPolicy: Equatable, Sendable {
         let d = UserDefaults.standard
         let changes = migration(storedInterval: d.object(forKey: Key.interval) as? Double,
                                 storedMinDistance: d.object(forKey: Key.minDistance) as? Double,
+                                storedRestAfter: d.object(forKey: Key.restAfterMinutes) as? Double,
                                 version: d.integer(forKey: Key.defaultsVersion))
         for (key, value) in changes { d.set(value, forKey: key) }
         d.set(defaultsVersion, forKey: Key.defaultsVersion)

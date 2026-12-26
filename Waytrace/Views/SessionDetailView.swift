@@ -121,12 +121,17 @@ struct SessionDetailView: View {
                 }
             }
 
-            if !log.rests.isEmpty {
+            if !log.rests.isEmpty || !log.lost.isEmpty {
                 Section {
-                    LabeledContent("GPS rested", value: "\(log.rests.count)× · \(Fmt.duration(log.restedTime)) in all")
-                    LabeledContent("Woken by", value: log.wakeCounts.map { "\($0.reason) \($0.count)" }.joined(separator: " · "))
+                    if !log.rests.isEmpty {
+                        LabeledContent("GPS rested", value: "\(log.rests.count)× · \(Fmt.duration(log.restedTime)) in all")
+                        LabeledContent("Woken by", value: log.wakeCounts.map { "\($0.reason) \($0.count)" }.joined(separator: " · "))
+                    }
+                    if !log.lost.isEmpty {
+                        LabeledContent("No GPS signal", value: "\(log.lost.count)× · \(Fmt.duration(log.lostTime)) in all")
+                    }
                     if !log.lateWakes.isEmpty {
-                        Text("\(log.lateWakes.count) time(s) only the 3-minute GPS check noticed you'd left: up to 3 minutes of track before \(log.lateWakes.compactMap { $0.to?.formatted(date: .omitted, time: .shortened) }.joined(separator: ", ")) may be missing. If this happens often, report bug.")
+                        Text("\(log.lateWakes.count) time(s) only the 5-minute GPS check noticed you'd left: up to 5 minutes of track before \(log.lateWakes.compactMap { $0.to?.formatted(date: .omitted, time: .shortened) }.joined(separator: ", ")) may be missing. If this happens often, report bug.")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -196,7 +201,7 @@ struct SessionDetailView: View {
         let end = log.battery.last?.time ?? Date()
         Section {
             Chart {
-                ForEach(Array(log.rests.enumerated()), id: \.offset) { _, rest in
+                ForEach(Array((log.rests + log.lost).enumerated()), id: \.offset) { _, rest in
                     RectangleMark(xStart: .value("Rest from", rest.from), xEnd: .value("Rest to", rest.to ?? end))
                         .foregroundStyle(.green.opacity(0.18))
                 }
@@ -228,7 +233,7 @@ struct SessionDetailView: View {
         } header: {
             Text("Battery")
         } footer: {
-            Text("From the phone's battery level, which counts everything else the phone did too and moves in steps, so short stretches are rough. Time on the charger is left out. Shaded: the GPS was resting.")
+            Text("From the phone's battery level, which counts everything else the phone did too and moves in steps, so short stretches are rough. Time on the charger is left out. Shaded: the GPS was resting, or had no signal and only looked for one now and then (counted as resting in the rates).")
         }
     }
 

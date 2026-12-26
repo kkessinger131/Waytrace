@@ -266,6 +266,11 @@ private struct StatusView: View {
                       systemImage: "leaf")
                     .font(.caption)
                     .foregroundStyle(.green)
+            } else if recorder.isRecording, let since = recorder.lostSince {
+                Label("No GPS signal since \(since.formatted(date: .omitted, time: .shortened)). Still recording; it looks again every minute.",
+                      systemImage: "antenna.radiowaves.left.and.right.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else if recorder.isRecording, let note = recorder.restNote {
                 Text(note)
                     .font(.caption)

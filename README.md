@@ -103,18 +103,28 @@ once, and any other value you chose is kept.)
   previous 3 s if that one is more accurate. Saving appends one ~150-byte line
   to a CSV.
 - **Battery: the GPS rests while you stay put.** The GPS is the main battery
-  cost, so after you've been still for 5 minutes it is turned down to cell-tower
+  cost, so after you've been still for 4 minutes it is turned down to cell-tower
   accuracy until you move (Settings › Battery; on by default). It only rests
   when every sign agrees: no fix leaves a small circle (40 m, more for vague
   indoor fixes), the motion sensor reports no walking, cycling or driving, and
   fewer than 30 steps are counted. Sitting at a red light or in a traffic jam
-  reads as driving, and a short break on a hike is shorter than 5 minutes, so
-  neither rests. Location updates never stop, so the app stays alive exactly as
-  before and the recording carries on. It wakes after about 10 steps, as soon
+  reads as driving, and a short break on a hike is shorter than 4 minutes, so
+  neither rests. If you wake it but never leave the spot, 2 minutes are enough.
+  Location updates never stop, so the app stays alive exactly as before and the
+  recording carries on. It wakes after about 10 steps, as soon
   as the phone senses walking or driving, when you leave a 150 m geofence (with
-  "Always" access), or at a quick GPS check every 3 minutes; the status card
+  "Always" access), or at a quick GPS check every 5 minutes; the status card
   shows when it rested and what woke it. Nothing is saved while resting, since
   you haven't gone anywhere.
+- **Battery: no searching without a signal.** On a plane, in a tunnel or on the
+  Metro the GPS would search all the time, which costs as much as recording.
+  After 2 minutes without a position good enough to save, it looks for 10 seconds
+  every minute instead (30 seconds every fifth time, as a GPS that was off for
+  long can need more), and at once when you set off walking or driving. In
+  simulations the track picks up about 20 seconds after the signal returns, 1
+  minute at most, or up to 5 minutes if the GPS needs more than 10 seconds to
+  find itself. A long red light isn't taken for a lost signal: iOS sends no
+  positions while you stand, so Waytrace first asks for one.
 - **Turns.** Between attempts, a turn of **60° or more** in your direction of
   travel since the last saved point saves a point straight away, so corners
   stay sharp instead of being cut (at 10 s and 30 mph a corner could be cut by
@@ -357,7 +367,7 @@ side, and a gap of 10 minutes or more sends a notification when recording
 resumes.
 
 The same log keeps each GPS rest and what woke it. The recording's page sums
-them up and flags any wake where only the 3-minute GPS check noticed you'd
+them up and flags any wake where only the 5-minute GPS check noticed you'd
 left (the one case where a little track before it could be missing).
 
 It also keeps the **battery level**: when recording starts and stops, at each

@@ -48,20 +48,24 @@ struct RecordingLog: Codable, Equatable, Sendable {
 
     var gaps: [Gap] = []
     var rests: [Rest] = []
+    /// The times without a GPS signal, when it only looked now and then.
+    var lost: [Rest] = []
     var battery: [BatterySample] = []
 
-    init(gaps: [Gap] = [], rests: [Rest] = [], battery: [BatterySample] = []) {
+    init(gaps: [Gap] = [], rests: [Rest] = [], lost: [Rest] = [], battery: [BatterySample] = []) {
         self.gaps = gaps
         self.rests = rests
+        self.lost = lost
         self.battery = battery
     }
 
-    // Logs saved before the battery was added have no "battery" key.
-    private enum CodingKeys: String, CodingKey { case gaps, rests, battery }
+    // Logs saved before the battery or the lost signals were added don't have their keys.
+    private enum CodingKeys: String, CodingKey { case gaps, rests, lost, battery }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         gaps = try c.decodeIfPresent([Gap].self, forKey: .gaps) ?? []
         rests = try c.decodeIfPresent([Rest].self, forKey: .rests) ?? []
+        lost = try c.decodeIfPresent([Rest].self, forKey: .lost) ?? []
         battery = try c.decodeIfPresent([BatterySample].self, forKey: .battery) ?? []
     }
 
@@ -83,6 +87,15 @@ struct RecordingLog: Codable, Equatable, Sendable {
         rests[i].wokeBy = wokeBy
     }
 
+    mutating func signalLost(at t: Date) {
+        signalFound(at: t)
+        lost.append(Rest(from: t))
+    }
+
+    mutating func signalFound(at t: Date) {
+        if let i = lost.indices.last, lost[i].to == nil { lost[i].to = t }
+    }
+
     /// How the GPS woke, counted ("12 steps" and "15 steps" both count as steps).
     var wakeCounts: [(reason: String, count: Int)] {
         var counts: [String: Int] = [:]
@@ -90,18 +103,20 @@ struct RecordingLog: Codable, Equatable, Sendable {
         return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.map { ($0.key, $0.value) }
     }
 
-    /// Wakes where only the 3-minute GPS check noticed you'd gone: the motion sensor, step
-    /// counter and geofence all missed it, so up to ~3 minutes of track before it may be missing.
+    /// Wakes where only the 5-minute GPS check noticed you'd gone: the motion sensor, step
+    /// counter and geofence all missed it, so up to ~5 minutes of track before it may be missing.
     var lateWakes: [Rest] { rests.filter { ($0.wokeBy ?? "").hasPrefix("the GPS check") } }
 
-    var restedTime: TimeInterval {
-        rests.reduce(0) { $0 + (($1.to ?? $1.from).timeIntervalSince($1.from)) }
+    var restedTime: TimeInterval { Self.total(rests) }
+    var lostTime: TimeInterval { Self.total(lost) }
+    private static func total(_ r: [Rest]) -> TimeInterval {
+        r.reduce(0) { $0 + (($1.to ?? $1.from).timeIntervalSince($1.from)) }
     }
 
     static func wakeKind(_ reason: String) -> String {
         if reason.hasSuffix(" steps") { return "steps" }
         if reason.hasPrefix("motion: ") { return String(reason.dropFirst(8)) }
-        if reason.hasPrefix("the GPS check") { return "3-minute GPS check" }
+        if reason.hasPrefix("the GPS check") { return "5-minute GPS check" }
         if reason.hasPrefix("a rough position") { return "cell-tower position" }
         return reason
     }
@@ -119,9 +134,9 @@ struct RecordingLog: Codable, Equatable, Sendable {
         return true
     }
 
-    /// Whether the GPS was resting at `t`.
+    /// Whether the GPS was resting at `t`, or had no signal and was off but for its looks.
     func isResting(at t: Date) -> Bool {
-        rests.contains { $0.from <= t && t < ($0.to ?? .distantFuture) }
+        (rests + lost).contains { $0.from <= t && t < ($0.to ?? .distantFuture) }
     }
 
     var batteryReport: BatteryReport? { BatteryReport(samples: battery, resting: isResting(at:)) }

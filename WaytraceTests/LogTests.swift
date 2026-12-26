@@ -63,9 +63,23 @@ final class RecordingLogTests: XCTestCase {
         log.restEnded(at: t0.addingTimeInterval(2100), wokeBy: "15 steps")
         log.restEnded(at: t0.addingTimeInterval(2200), wokeBy: "motion: driving")    // nothing open: ignored
         XCTAssertEqual(log.restedTime, 1300)
-        XCTAssertEqual(log.wakeCounts.map(\.reason), ["steps", "3-minute GPS check"])
+        XCTAssertEqual(log.wakeCounts.map(\.reason), ["steps", "5-minute GPS check"])
         XCTAssertEqual(log.wakeCounts.map(\.count), [2, 1])
         XCTAssertEqual(log.lateWakes.count, 1)
+    }
+
+    func testLostSignals() throws {
+        var log = RecordingLog()
+        log.signalFound(at: t0)                     // nothing open: ignored
+        log.signalLost(at: t0)
+        log.signalFound(at: t0.addingTimeInterval(600))
+        log.signalLost(at: t0.addingTimeInterval(1000))
+        XCTAssertEqual(log.lostTime, 600)
+        XCTAssertTrue(log.isResting(at: t0.addingTimeInterval(300)), "the GPS is off but for its looks")
+        XCTAssertFalse(log.isResting(at: t0.addingTimeInterval(700)))
+        XCTAssertTrue(log.isResting(at: t0.addingTimeInterval(1100)))
+        XCTAssertEqual(try JSONDecoder().decode(RecordingLog.self, from: JSONEncoder().encode(log)), log)
+        XCTAssertEqual(try JSONDecoder().decode(RecordingLog.self, from: Data(#"{"gaps":[],"rests":[]}"#.utf8)).lost, [], "an older log")
     }
 
     func testSaveAndLoad() throws {
