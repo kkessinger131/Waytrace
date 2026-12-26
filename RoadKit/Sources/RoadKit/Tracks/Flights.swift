@@ -6,7 +6,9 @@ import Foundation
 /// A lookup that didn't work, in words for the log.
 struct FlightError: Error, CustomStringConvertible {
     let description: String
-    init(_ d: String) { description = d }
+    /// Asking again later may work.
+    let again: Bool
+    init(_ d: String, again: Bool = false) { (description, self.again) = (d, again) }
 }
 
 /// A flight that could be the one, for the app to offer.
@@ -45,9 +47,36 @@ public struct FlightTrouble: Equatable, Sendable {
     public let reason: String
     /// It only takes picking one of the run's `flightChoices`.
     public let choose: Bool
+    public let kind: Kind
+    /// Airport codes; no `from` when the points begin in the air.
+    public let from: String?, to: String
+    /// The last point before it and the first one after.
+    public let left: Date, landed: Date
+    /// Its choices' FlightChoice.group.
+    public let group: String
 
-    public init(_ flight: String, _ reason: String, choose: Bool = false) {
-        (self.flight, self.reason, self.choose) = (flight, reason, choose)
+    public enum Kind: String, Codable, Sendable {
+        /// The points begin in the air.
+        case cut
+        case noKey
+        case choose
+        case connection
+        /// Couldn't be looked up; `again`: it may work later. `tooOld`: FlightAware's 10 days are over.
+        case failed, again, tooOld
+    }
+
+    init(_ hop: Hop, _ reason: String, _ kind: Kind) {
+        from = hop.origins.first?.iata
+        to = hop.dests[0].iata
+        flight = from.map { "\($0) to \(hop.dests[0].iata)" } ?? "To \(hop.dests[0].iata)"
+        (self.reason, self.kind) = (reason, kind)
+        choose = kind == .choose
+        (left, landed) = (hop.start.t!.date, hop.end.t!.date)
+        group = FlightTrouble.group(hop)
+    }
+
+    static func group(_ hop: Hop) -> String {
+        "\(hop.origins.first?.iata ?? "") to \(hop.dests[0].iata) \(hop.start.t!.localTime.format("yyyy-MM-dd HH:mm"))"
     }
 
     /// "Flight not saved. DCA to ORD: ...", with every flight, and those with the same reason together.
@@ -401,7 +430,7 @@ extension RoadToKML {
             } catch let e as CancelledError {
                 throw e
             } catch {
-                throw FlightError("couldn't reach FlightAware (\(error))")
+                throw FlightError("couldn't reach FlightAware (\(error))", again: true)
             }
             if status != 429 { break }
             if attempt < 2 {                    // a Personal key allows 10 lookups a minute
@@ -413,8 +442,8 @@ extension RoadToKML {
         if status == 200, let data { return data }
         let detail = Py.strip(data?["detail"] as? String ?? "")
         if status == 401 { throw FlightError("FlightAware didn't accept the AeroAPI key (or the key's plan doesn't include this)") }
-        if status == 429 { throw FlightError("FlightAware's limit on lookups was reached; try again in a few minutes") }
-        throw FlightError("FlightAware answered HTTP \(status)" + (detail.isEmpty ? "" : ": \(detail)"))
+        if status == 429 { throw FlightError("FlightAware's limit on lookups was reached; try again in a few minutes", again: true) }
+        throw FlightError("FlightAware answered HTTP \(status)" + (detail.isEmpty ? "" : ": \(detail)"), again: status >= 500)
     }
 
     /// get_track: the flight's positions, without taxiing.
@@ -535,7 +564,7 @@ extension RoadToKML {
         func spare(_ f: Flight) -> Double { t1.timeIntervalSince(t0) - f.on!.timeIntervalSince(f.off!) }
         let found = seen.values.sorted { (spare($0), $0.id) < (spare($1), $1.id) }
         if found.isEmpty {
-            if flying { throw FlightError("FlightAware doesn't have its landing yet; run this again in a while") }
+            if flying { throw FlightError("FlightAware doesn't have its landing yet; run this again in a while", again: true) }
             let none = "FlightAware has no nonstop flight between those airports at that time"
             if t1.timeIntervalSince(t0) >= Flights.nonstopS(hop) + Flights.connectS { return Found(connection: none) }
             throw FlightError(none + " (a private flight, or another airport nearby?)")
@@ -592,14 +621,14 @@ extension RoadToKML {
             if h.origins.isEmpty {
                 log("\n  Flight: to \(h.dests[0].iata), landed by \(b.format("yyyy-MM-dd HH:mm")), but already in the air where these points begin.")
                 log("  Note: to find that flight, add the recording from before with --before, or save it by number with --flight.")
-                flightTroubles.append(FlightTrouble("To \(h.dests[0].iata)", "it took off before this recording began, so save it with Flight in the Roads tab"))
+                flightTroubles.append(FlightTrouble(h, "it took off before this recording began, so save it with Flight in the Roads tab", .cut))
                 continue
             }
-            let route = "\(h.origins[0].iata) to \(h.dests[0].iata)", group = "\(route) \(a.format("yyyy-MM-dd HH:mm"))"
+            let route = "\(h.origins[0].iata) to \(h.dests[0].iata)", group = FlightTrouble.group(h)
             log("\n  Flight: \(route), between \(a.format("yyyy-MM-dd HH:mm")) and \(b.format("HH:mm")).")
             if flightAwareKey.isEmpty {
                 log("  Note: \(RoadToKML.noFlightKey)")
-                flightTroubles.append(FlightTrouble(route, "add a FlightAware key in the Roads tab's Settings to save the path"))
+                flightTroubles.append(FlightTrouble(h, "add a FlightAware key in the Roads tab's Settings to save the path", .noKey))
                 continue
             }
             do {
@@ -613,13 +642,13 @@ extension RoadToKML {
                         log("  If it was a nonstop flight, save the right one with:")
                         logChoices(choices, group: group)
                     }
-                    flightTroubles.append(FlightTrouble(route, "it \(choices.isEmpty ? "was probably" : "may have been") a connection, so save each of its flights with Flight in the Roads tab"))
+                    flightTroubles.append(FlightTrouble(h, "it \(choices.isEmpty ? "was probably" : "may have been") a connection, so save each of its flights with Flight in the Roads tab", .connection))
                     continue
                 }
                 guard let flight = found.flight else {
                     log("  Note: \(choices.count) flight(s) could be it, and your points don't settle which. Save the right one with:")
                     logChoices(choices, group: group)
-                    flightTroubles.append(FlightTrouble(route, "it could be \(choices.map(\.ident).joined(separator: " or ")), so save the right one with Flight in the Roads tab", choose: true))
+                    flightTroubles.append(FlightTrouble(h, "it could be \(choices.map(\.ident).joined(separator: " or ")), so save the right one with Flight in the Roads tab", .choose))
                     continue
                 }
                 log("  It was \(flight.name), \(flight.times).")
@@ -630,7 +659,9 @@ extension RoadToKML {
                 saved.append(try saveFlight(flight, positions))
             } catch let e as FlightError {
                 log("  WARNING: couldn't look this flight up: \(e).")
-                flightTroubles.append(FlightTrouble(route, "\(e)"))
+                let old = h.end.t!.date <= today().addingTimeInterval(-Flights.maxAge)
+                flightTroubles.append(FlightTrouble(h, "\(e)", e.again ? .again : old ? .tooOld : .failed))
+                if e.again { missing.flights += 1 }
             }
         }
         return saved

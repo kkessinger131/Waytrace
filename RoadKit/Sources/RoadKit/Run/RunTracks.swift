@@ -60,6 +60,7 @@ final class TrackRoads {
             nodes.merge(n) { $1 }
             down = (!failed.isEmpty && w.isEmpty) ? down + 1 : 0
         }
+        engine.missing.cells += missing.count
         for wid in order {
             let pts = ways[wid]!.nodes.compactMap { nodes[$0] }
             wayCells[wid] = pts.isEmpty ? [] : Tracks.lineCells(pts)

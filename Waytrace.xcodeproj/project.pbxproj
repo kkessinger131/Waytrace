@@ -72,10 +72,14 @@
 				Logic/PhotoPlacer.swift,
 				Logic/RecordingLog.swift,
 				Logic/RecordingSummary.swift,
+				Logic/Rerun.swift,
+				Logic/RunLogFile.swift,
 				Logic/RunSummary.swift,
 				Logic/SigningInfo.swift,
 				Logic/StillnessDetector.swift,
 				Logic/TurnDetector.swift,
+				Logic/UnsavedFlights.swift,
+				Logic/Watchdog.swift,
 			);
 			target = 7A1E00000000000000000051 /* WaytraceTests */;
 		};

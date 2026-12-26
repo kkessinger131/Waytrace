@@ -164,6 +164,13 @@ final class RoadJob: ObservableObject, Identifiable {
     @Published var flightChoices: [FlightChoice] = []
     @Published var flightsLeft: [FlightChoice] = []
     @Published var flightTroubles: [FlightTrouble] = []
+    /// What the run couldn't download.
+    var missing = MissingData()
+    /// Which runs the notification leaves out: every one of a round of reruns (one says when
+    /// they're all done), and further tries of a map until it's complete.
+    enum Quiet { case no, untilComplete, always }
+    var quiet = Quiet.no
+    var isQuiet: Bool { quiet == .always || (quiet == .untilComplete && (status != .done || missing.any)) }
 
     init(label: String, argv: [String]) {
         self.label = label
@@ -334,10 +341,12 @@ final class RoadJobs: ObservableObject {
     /// Makes the photo lists a run reads, then starts it: every run that can have --photos
     /// starts here. The job is nil if one is already running; the note is about the photos.
     func start(_ argv: [String], rows: [[String: String]] = [], photosIn window: ClosedRange<Date>? = nil, label: String,
-               automatic: Bool = false, onFinish: (@MainActor (RoadJob) -> Void)? = nil) async -> (job: RoadJob?, note: String?) {
+               automatic: Bool = false, quiet: RoadJob.Quiet = .no, onFinish: (@MainActor (RoadJob) -> Void)? = nil) async -> (job: RoadJob?, note: String?) {
         if isRunning { return (nil, nil) }
         let note = await preparePhotoLists(argv: argv, rows: rows, window: window, ask: !automatic)
-        return (run(argv, label: label, automatic: automatic, onFinish: onFinish), note)
+        let job = run(argv, label: label, automatic: automatic, onFinish: onFinish)
+        job?.quiet = quiet
+        return (job, note)
     }
 
     /// Start a run. Returns the job, or nil if one is already running. `automatic` runs (the
@@ -353,6 +362,7 @@ final class RoadJobs: ObservableObject {
             job.lines = [LogLine(id: 0, text: text, kind: LogLine.classify(text))]
         }
         current = job
+        RunLogs.shared.begin(job)
         self.onFinish = onFinish
         self.automatic = automatic
 
@@ -399,7 +409,7 @@ final class RoadJobs: ObservableObject {
                 if let data = try? Data(contentsOf: u), let s = try? MapSurface(kml: data) { surface.merge(s) }
             }
             let outputs = engine.outputs, flights = engine.flightOutputs
-            let choices = engine.flightChoices, troubles = engine.flightTroubles
+            let choices = engine.flightChoices, troubles = engine.flightTroubles, missing = engine.missing
             if surface.isEmpty {                         // only flights: show those
                 for f in flights {
                     if let data = try? Data(contentsOf: outDir.appendingPathComponent(f)), let s = try? MapSurface(kml: data) { surface.merge(s) }
@@ -408,6 +418,7 @@ final class RoadJobs: ObservableObject {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     (job.flights, job.flightChoices, job.flightTroubles) = (flights, choices, troubles)
+                    job.missing = missing
                     RoadJobs.shared.finish(job, result, surface, outputs)
                 }
             }
@@ -435,7 +446,9 @@ final class RoadJobs: ObservableObject {
         job.outputs = outputs.map { url(forArg: $0) }
         job.surface = surface
         engine = nil
+        RunLogs.shared.end(job)
         refreshFiles()
+        FlightReminders.shared.update(from: job)
         let task = backgroundTask
         backgroundTask = .invalid
         let callback = onFinish, wasAutomatic = automatic
@@ -446,10 +459,15 @@ final class RoadJobs: ObservableObject {
         callback?(job)
         // The daily map may be waiting for this run to end.
         if callback == nil { DailyRoads.shared.kick() }
-        // Only now let the app sleep: a next day's map may have just started, and the
-        // keep-alive can't be restarted from the background.
-        if !isRunning { RunKeepAlive.shared.stop() }
+        // Only now let the app sleep: a next day's map may have just started (or be getting ready
+        // to), and the keep-alive can't be restarted from the background.
+        letSleep()
         if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+    }
+
+    /// Lets the app sleep again unless a run is going or about to start.
+    func letSleep() {
+        if !isRunning && !DailyRoads.shared.isStarting { RunKeepAlive.shared.stop() }
     }
 
     func refreshFiles() {

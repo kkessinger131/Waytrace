@@ -134,6 +134,7 @@ final class FlightTests: EngineTestCase {
         XCTAssertEqual(FlightTrouble.words(engine.flightTroubles),
                        "Flight not saved. DCA to ORD: it could be UAL2 or AAL9, so save the right one with Flight in the Roads tab.")
         XCTAssertTrue(engine.flightTroubles[0].choose)
+        XCTAssertEqual(Set(engine.flightChoices.map(\.group)), [engine.flightTroubles[0].group])
     }
 
     /// Two flights with several that fit each: both are named, and picking one keeps the other's.
@@ -201,6 +202,13 @@ final class FlightTests: EngineTestCase {
         engine.today = { [takeoff] in takeoff.addingTimeInterval(20 * 86400) }
         XCTAssertEqual(try engine.findFlights(hops), [])
         XCTAssertTrue(engine.log.text.contains("goes back 10 days"))
+        // What the app does with each: ask for help, or try again later
+        XCTAssertEqual(engine.flightTroubles.map(\.kind), [.failed, .again, .again, .noKey, .tooOld])
+        XCTAssertEqual(engine.missing, MissingData(flights: 2))
+        let t = engine.flightTroubles[0]
+        XCTAssertEqual([t.from, t.to, t.flight], ["DCA", "ORD", "DCA to ORD"])
+        XCTAssertEqual(t.left, hops[0].start.t!.date)
+        XCTAssertEqual(t.landed, hops[0].end.t!.date)
     }
 
     func testCommandLines() {

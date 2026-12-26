@@ -25,16 +25,26 @@ final class Backup: ObservableObject {
     @Published private(set) var working = false
 
     private var again = false
+    /// Says so when backups keep failing.
+    private var watch: BackupWatch
 
     private enum Key {
+        static let watch = "backup.watch"
         static let bookmark = "backup.bookmark"
+        static let name = "backup.name"
         static let last = "backup.last"
         static let result = "backup.result"
     }
 
     private init() {
         let d = UserDefaults.standard
-        if let url = resolve() { folderName = url.lastPathComponent }
+        watch = d.data(forKey: Key.watch).flatMap { try? JSONDecoder().decode(BackupWatch.self, from: $0) } ?? BackupWatch()
+        // A folder that can't be reached right now is still the one to back up to, so trying to
+        // says what's wrong instead of doing nothing.
+        if d.data(forKey: Key.bookmark) != nil {
+            folderName = resolve()?.lastPathComponent ?? d.string(forKey: Key.name) ?? "the backup folder"
+            d.set(folderName, forKey: Key.name)
+        }
         let t = d.double(forKey: Key.last)
         lastBackup = t > 0 ? Date(timeIntervalSince1970: t) : nil
         lastResult = d.string(forKey: Key.result)
@@ -50,6 +60,8 @@ final class Backup: ObservableObject {
             let data = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
             UserDefaults.standard.set(data, forKey: Key.bookmark)
             folderName = url.lastPathComponent
+            UserDefaults.standard.set(url.lastPathComponent, forKey: Key.name)
+            noteResult(ok: true)
             backUp(reason: "folder chosen")
         } catch {
             note("Couldn't keep access to that folder: \(error.localizedDescription)")
@@ -59,6 +71,14 @@ final class Backup: ObservableObject {
     func forgetFolder() {
         UserDefaults.standard.removeObject(forKey: Key.bookmark)
         folderName = nil
+        noteResult(ok: true)
+    }
+
+    /// Keeps track of how backups go, and sends a notification when they've been failing for a
+    /// day, or at once when only you can put it right.
+    private func noteResult(ok: Bool, urgent: Bool = false) {
+        if watch.result(ok: ok, urgent: urgent, now: Date()) { Notifier.shared.backupFailing(lastResult ?? "") }
+        if let d = try? JSONEncoder().encode(watch) { UserDefaults.standard.set(d, forKey: Key.watch) }
     }
 
     /// `inProgress`: the recording being made, to copy what it has so far. Returns whether a
@@ -73,6 +93,7 @@ final class Backup: ObservableObject {
         }
         guard let folder = resolve() else {
             note("Lost access to the backup folder. Choose it again in Settings.")
+            noteResult(ok: false, urgent: true)
             return false
         }
         working = true
@@ -98,7 +119,8 @@ final class Backup: ObservableObject {
                 b.working = false
                 b.lastBackup = Date()
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Key.last)
-                b.note(result)
+                b.note(result.text)
+                b.noteResult(ok: result.ok, urgent: result.waiting > 0)
                 if b.again { b.again = false; b.backUp(reason: reason) }
             }
         }
@@ -108,12 +130,36 @@ final class Backup: ObservableObject {
     /// The file names in the backup's Road KML folder (including files iCloud keeps only in
     /// the cloud, listed as ".name.icloud"), so a new road map never takes the name of one
     /// that's there and the backup copy is never replaced, even if it's gone from the phone.
-    func roadKMLNames() -> [String] {
+    func roadKMLNames() -> [String] { names(in: "Road KML") }
+
+    /// The recordings that have a KML in the backup's Recordings folder (names without .kml).
+    func recordingNames() -> [String] {
+        // As they're spelled: iCloud's ".name.kml.icloud" stands for name.kml.
+        names(in: "Recordings").map { $0.hasPrefix(".") && $0.hasSuffix(".icloud") ? String($0.dropFirst().dropLast(7)) : $0 }
+            .filter { $0.lowercased().hasSuffix(".kml") }.map { String($0.dropLast(4)) }
+    }
+
+    private func names(in sub: String) -> [String] {
         guard isSet, let folder = resolve() else { return [] }
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-        let dir = folder.appendingPathComponent("Road KML", isDirectory: true)
+        let dir = folder.appendingPathComponent(sub, isDirectory: true)
         return (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+    }
+
+    /// A recording's KML from the backup (downloaded from iCloud if it isn't on this phone), or
+    /// nil if it can't be read.
+    func recordingKML(_ name: String) async -> Data? {
+        guard isSet, let folder = resolve() else { return nil }
+        return await Task.detached(priority: .utility) {
+            let scoped = folder.startAccessingSecurityScopedResource()
+            defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+            var data: Data?, error: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: folder.appendingPathComponent("Recordings/\(name).kml"), options: [], error: &error) {
+                data = try? Data(contentsOf: $0)
+            }
+            return data
+        }.value
     }
 
     /// What "Delete backed-up recordings" would do: the recordings that can go (see Cleanup),
@@ -180,8 +226,15 @@ final class Backup: ObservableObject {
         return url
     }
 
+    struct CopyResult: Sendable {
+        var text: String
+        var ok: Bool
+        /// Files that have been waiting for over a day to reach iCloud (often because it's full).
+        var waiting = 0
+    }
+
     /// Copies new and changed .kml files. Runs off the main thread.
-    nonisolated static func copyChanged(_ sources: [(URL, String)], into folder: URL) -> String {
+    nonisolated static func copyChanged(_ sources: [(URL, String)], into folder: URL) -> CopyResult {
         let fm = FileManager.default
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
@@ -221,7 +274,30 @@ final class Backup: ObservableObject {
             if let coordError, firstError == nil { firstError = coordError.localizedDescription }
         }
         let when = Date().formatted(date: .omitted, time: .shortened)
-        if failed > 0 { return "\(when): \(failed) file(s) couldn't be copied (\(firstError ?? "unknown error"))." }
-        return copied == 0 ? "\(when): everything already backed up." : "\(when): copied \(copied) file(s)."
+        if failed > 0 {
+            return CopyResult(text: "\(when): \(failed) file(s) couldn't be copied (\(firstError ?? "unknown error")).", ok: false)
+        }
+        let done = copied == 0 ? "\(when): everything already backed up." : "\(when): copied \(copied) file(s)."
+        let late = notUploaded(sources.map { folder.appendingPathComponent($0.1, isDirectory: true) })
+        if late.count > 0 {
+            return CopyResult(text: done + " But \(late.count) file(s) still haven't reached iCloud after a day (\(late.why ?? "is iCloud storage full?")).",
+                              ok: false, waiting: late.count)
+        }
+        return CopyResult(text: done, ok: true)
+    }
+
+    /// The files in these folders that were copied over a day ago and that iCloud still hasn't taken.
+    private nonisolated static func notUploaded(_ folders: [URL]) -> (count: Int, why: String?) {
+        let keys: Set<URLResourceKey> = [.ubiquitousItemIsUploadedKey, .ubiquitousItemUploadingErrorKey, .contentModificationDateKey]
+        var count = 0, why: String?
+        for dir in folders {
+            for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Array(keys))) ?? [] {
+                guard let v = try? url.resourceValues(forKeys: keys), v.ubiquitousItemIsUploaded == false,
+                      let copied = v.contentModificationDate, Date().timeIntervalSince(copied) > 86400 else { continue }
+                count += 1
+                why = why ?? v.ubiquitousItemUploadingError?.localizedDescription
+            }
+        }
+        return (count, why)
     }
 }

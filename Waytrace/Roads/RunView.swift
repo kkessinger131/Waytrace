@@ -155,6 +155,8 @@ struct RunView: View {
                     Spacer()
                     if job.status == .running {
                         Button("Cancel run", role: .destructive) { jobs.cancel() }
+                    } else {
+                        NavigationLink("Earlier runs") { RunLogsView() }
                     }
                 }
             }
@@ -223,6 +225,58 @@ struct RunView: View {
             .padding(.vertical, 8)
             .background(.bar)
         }
+    }
+}
+
+/// The logs of recent runs, newest first (Road KML/Logs).
+struct RunLogsView: View {
+    @ObservedObject private var logs = RunLogs.shared
+    @State private var loaded = false
+
+    var body: some View {
+        List {
+            if loaded && logs.all.isEmpty {
+                Text("No runs yet.").foregroundStyle(.secondary)
+            }
+            ForEach(logs.all) { log in
+                NavigationLink { RunLogView(log: log) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(log.label)
+                        Text("\(log.started.formatted(date: .abbreviated, time: .shortened)) · \(log.status)")
+                            .font(.caption)
+                            .foregroundStyle(log.status == "finished" ? Color.secondary : Color.orange)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Earlier runs")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await logs.load()
+            loaded = true
+        }
+    }
+}
+
+/// One earlier run's log.
+struct RunLogView: View {
+    let log: RunLogFile
+    @State private var lines: [LogLine] = []
+
+    var body: some View {
+        LogView(lines: lines)
+            .navigationTitle(log.started.formatted(date: .abbreviated, time: .shortened))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .bottomBar) {
+                    Button {
+                        UIPasteboard.general.string = lines.map(\.text).joined(separator: "\n")
+                    } label: {
+                        Label("Copy log", systemImage: "doc.on.doc").labelStyle(.titleAndIcon)
+                    }
+                }
+            }
+            .onAppear { lines = RunLogs.shared.lines(of: log) }
     }
 }
 

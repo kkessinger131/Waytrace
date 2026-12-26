@@ -211,3 +211,117 @@ final class BatteryLogTests: XCTestCase {
         XCTAssertNil(r.perHourResting)
     }
 }
+
+final class WatchTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_798_000_000)
+    private func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+
+    func testTheStoppedWarningIsPutOffWhileRunning() {
+        var w = Watchdog()
+        XCTAssertEqual(w.tick(now: at(0), resting: false), 20 * 60)
+        XCTAssertNil(w.tick(now: at(0.25), resting: false))
+        XCTAssertNil(w.tick(now: at(4.9), resting: false))
+        XCTAssertEqual(w.tick(now: at(5), resting: false), 20 * 60)
+        XCTAssertEqual(w.tick(now: at(5.25), resting: true), 12 * 3600, "resting: set again straight away")
+        XCTAssertEqual(w.tick(now: at(5.5), resting: false), 20 * 60)
+    }
+
+    func testARestIsWatchedCloserOnceItRunsThroughOne() throws {
+        var w = Watchdog()
+        var set: [TimeInterval] = []
+        for i in 0...280 { if let t = w.tick(now: at(Double(i) / 4), resting: true) { set.append(t / 3600) } }     // 70 minutes
+        XCTAssertEqual(set, Array(repeating: 12, count: 12) + [1, 1, 1])
+        w = try JSONDecoder().decode(Watchdog.self, from: JSONEncoder().encode(w))
+        XCTAssertEqual(w.tick(now: at(1000), resting: true), 3600, "remembered")
+        XCTAssertEqual(w.tick(now: at(1500), resting: true), 12 * 3600, "suspended for hours this time: not sure any more")
+        XCTAssertEqual(w.tick(now: at(1501), resting: false), 20 * 60, "on the move that changes nothing")
+    }
+
+    func testBeingSuspendedOnTheMoveIsntStopping() {
+        var w = Watchdog()
+        _ = w.tick(now: at(0), resting: false)
+        XCTAssertEqual(w.tick(now: at(50), resting: false), 100 * 60, "iOS held it for 50 minutes: allow twice that")
+        w.stopped()
+        XCTAssertEqual(w.tick(now: at(5000), resting: false), 100 * 60, "time between recordings doesn't count")
+        XCTAssertEqual(w.tick(now: at(6000), resting: false), 6 * 3600, "at most")
+        w.stopped()
+        XCTAssertEqual(w.tick(now: at(6000 + 15 * 1440), resting: false), 20 * 60, "forgotten after two weeks")
+    }
+
+    func testBackupTrouble() {
+        var b = BackupWatch()
+        XCTAssertFalse(b.result(ok: false, now: at(0)))
+        XCTAssertFalse(b.result(ok: false, now: at(60)))
+        XCTAssertFalse(b.result(ok: true, now: at(120)))
+        XCTAssertFalse(b.result(ok: false, now: at(180)), "starts over")
+        XCTAssertTrue(b.result(ok: false, now: at(180 + 1440)), "a day")
+        XCTAssertFalse(b.result(ok: false, now: at(180 + 2880)), "said so already")
+        XCTAssertTrue(b.result(ok: false, now: at(180 + 5 * 1440)))
+        var lost = BackupWatch()
+        XCTAssertTrue(lost.result(ok: false, urgent: true, now: at(0)), "won't come right by itself")
+        XCTAssertFalse(lost.result(ok: false, urgent: true, now: at(5)))
+    }
+}
+
+final class UnsavedFlightTests: XCTestCase {
+    private let left = ISO8601DateFormatter().date(from: "2026-10-30T22:40:00Z")!
+    private func flight(_ from: String?, _ to: String, _ reason: String = "it may have been a connection") -> UnsavedFlight {
+        UnsavedFlight(from: from, to: to, left: left, landed: left.addingTimeInterval(7 * 3600), reason: reason)
+    }
+
+    func testListedUntilItsPathIsThere() {
+        var u = UnsavedFlights()
+        u.update(found: [flight("DCA", "SFO")], files: ["DCA-SFO UAL1 20261020.kml", "roads_2026-10-30_00-00-00.kml"], now: left)
+        XCTAssertEqual(u.all.map(\.route), ["DCA to SFO"], "that one was another day")
+        u.update(found: [flight("DCA", "SFO", "again")], files: [], now: left)
+        XCTAssertEqual(u.all.map(\.reason), ["again"], "once, with the latest reason")
+        u.update(found: [], files: ["DCA-ORD UAL512 20261030.kml"], now: left)
+        XCTAssertEqual(u.all.count, 1, "half a connection")
+        u.update(found: [], files: ["DCA-ORD UAL512 20261030.kml", "ORD-SFO UAL9 20261030_2.kml"], now: left)
+        XCTAssertEqual(u.all, [])
+        u.update(found: [flight(nil, "SFO")], files: [], now: left)
+        u.update(found: [flight("DCA", "SFO")], files: [], now: left)
+        XCTAssertEqual(u.all.map(\.route), ["DCA to SFO"], "the same landing, now with where it began")
+        u.update(found: [], files: ["DCA-SFO UAL1 20261030.kml"], now: left)
+        XCTAssertEqual(u.all, [], "a nonstop after all")
+    }
+
+    func testDismissedAndTooOld() throws {
+        var u = UnsavedFlights()
+        u.update(found: [flight("DCA", "SFO")], files: [], now: left)
+        u.dismiss(u.all[0].id, now: left)
+        u.update(found: [flight("DCA", "SFO")], files: [], now: left)
+        XCTAssertEqual(u.all, [], "doesn't come back")
+        u.update(found: [flight("DCA", "ORD")], files: [], now: left.addingTimeInterval(9 * 86400))
+        XCTAssertEqual(try JSONDecoder().decode(UnsavedFlights.self, from: JSONEncoder().encode(u)), u)
+        u.update(found: [], files: [], now: left.addingTimeInterval(10 * 86400))
+        XCTAssertEqual(u.all, [])
+    }
+
+    func testOneReminderInTime() {
+        let f = flight("DCA", "SFO")
+        XCTAssertEqual(f.reminder(now: left), left.addingTimeInterval(8 * 86400))
+        XCTAssertEqual(f.reminder(now: left.addingTimeInterval(9 * 86400)), left.addingTimeInterval(9.5 * 86400))
+        XCTAssertNil(f.reminder(now: left.addingTimeInterval(9.8 * 86400)))
+    }
+}
+
+final class RunLogFileTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_798_000_000)
+
+    func testRoundTrip() {
+        var log = RunLogFile(label: "Roads traveled: Dec 23, 2026 at 12:00 AM", started: start)
+        XCTAssertEqual(log.status, RunLogFile.running)
+        log.status = "finished"
+        let text = log.text(command: "road_to_kml.py --track a.csv", lines: ["", "  Saved: x.kml", "Done."], ended: start.addingTimeInterval(61))
+        XCTAssertFalse(log.name.contains(":"))
+        XCTAssertEqual(RunLogFile(name: log.name, text: text), log)
+        XCTAssertEqual(RunLogFile.lines(of: text), ["", "  Saved: x.kml", "Done."])
+        XCTAssertNil(RunLogFile(name: "notes.txt", text: text))
+    }
+
+    func testOldOnesGo() {
+        let names = (0..<5).map { RunLogFile(label: "GPS history", started: start.addingTimeInterval(3600 * Double($0))).name }
+        XCTAssertEqual(RunLogFile.old(names.shuffled() + ["notes.txt"], most: 3), Array(names.prefix(2)))
+    }
+}

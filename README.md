@@ -72,8 +72,10 @@ target named WaytraceControls (iOS 18) holding `WaytraceControls/` and
 
 A blue location indicator shows in the status bar while recording. Don't
 swipe the app away in the app switcher, since that ends the recording until
-you open it again. After a phone restart, open the app once and it carries on
-in the same file.
+you open it again (a notification says so). After a phone restart, Waytrace
+picks the recording up again in the same file as soon as iOS starts it, usually
+once you've unlocked the phone and moved a little way (with location access on
+"Always"). Opening the app does it at once.
 
 ---
 
@@ -229,9 +231,28 @@ the cloud), and the other maps waiting to run. If the name is taken, `_2`,
 `_3`… is added. There's deliberately no running "everywhere" map; that stays
 in your QGIS workflow. A recording that runs past midnight maps the
 finished day the next time you open the app (heavy work never runs in the
-background alongside a recording). If the map servers are busy, it tries again
-after 30 minutes and after 2 hours, then leaves it for you to run by hand.
-Turn it off in Settings › Daily road map.
+background alongside a recording, except the reruns below). Turn it off in
+Settings › Daily road map.
+
+**When the map servers are busy**, a map that failed, or was saved with some map
+data missing, is tried again until it's complete: after 30 minutes, 2 hours and
+6 hours, then once a day (for about a month). A more complete map takes the
+place of that map's own incomplete one, here and in the backup: the only case
+where a file is replaced. You get a notification for the first try and when it's
+complete, not for the tries in between. A run that fails for a reason of its own
+is tried three times.
+
+**After an update**, the first time you open Waytrace it asks whether to rerun
+the road maps from before it (being re-signed with the same build isn't an
+update). It covers every recording that has a road map: those on the phone, and
+those whose KML is only in the backup. Each whole recording gets one new map
+beside the old one (`_2`). They're done one at a time, newest first, with today's
+GPS history settings, only on Wi-Fi (each one downloads its maps again), while
+Waytrace is open. While a recording is going in the background, they go on when
+the phone is charging and the GPS is resting. One notification comes when all are
+done. Settings › Daily road map shows how many are left and can stop them, or
+start them at any other time (**Rerun earlier road maps…**). Maps made from
+other files (a Google Timeline, a named road) aren't rerun.
 
 The road map has no photo markers: the photos go on the recording's own line
 KML (see Backup below). With **Use my photos** on (Roads › GPS history, on by default), the photos also
@@ -251,6 +272,10 @@ A notification comes when a run finishes, saying if anything went wrong
 (failed rows, trips that couldn't be matched, gaps, map data that couldn't be
 downloaded). Manual runs only notify if you've left the app.
 
+The logs of the last 200 runs are kept in `Road KML/Logs` on the phone, and
+listed in the Roads tab: the list button (top left), then **Earlier runs**. A run
+that was cut off, as iOS closed Waytrace, is there too and says so.
+
 ## Backup to iCloud Drive
 
 Settings › Backup › **Choose a folder in iCloud Drive…** (make one first, e.g.
@@ -260,6 +285,11 @@ KML is written), after each Road to KML run, and with **Back up now**. A
 recording's CSV and log stay on the phone. Only changed
 files are copied, and nothing is ever deleted from the backup (CSV and log
 files copied by earlier versions stay there until you delete them in Files).
+
+If backups have been failing for a day, a notification says so: files that can't
+be copied, or that iCloud hasn't taken a day after they were copied (often
+because iCloud storage is full). If Waytrace can't get to the folder at all, it
+says so at once. It says it again every three days while it lasts.
 
 A recording's KML (`2026-11-08_09-12-44.kml`) is the same file as Export › KML:
 the line, a marker for every point (with its time, accuracy, altitude, speed,
@@ -294,6 +324,27 @@ first; a recording in progress is never touched. Older recordings whose KML
 isn't in the backup yet are counted, so you can press **Back up now** and try
 again. **Stop backing up** asks first; what's already in the folder stays
 there.
+
+## If a recording stops by itself
+
+Notifications come when something ends or blocks a recording, so there's no need
+to look in on it:
+
+- **Waytrace stopped running** (iOS closed it, it crashed, Sideloadly re-signed
+  it): about 20 minutes later, or an hour if the GPS was resting. While it
+  records, a warning is always waiting with iOS, and Waytrace keeps putting it
+  off; once it's gone, nothing does. iOS may also hold an app for a while without
+  closing it, mostly during a rest. So that this doesn't set it off, the warning
+  during a rest comes after 12 hours until Waytrace has run through a whole hour
+  of resting on this phone.
+- **You swiped it away** in the app switcher: straight away.
+- **Points can't be saved** (the storage is full, say), **Precise Location** was
+  turned off, or **location access** was, which ends the recording.
+
+After a restart, iOS may start Waytrace before the phone is first unlocked, when
+an app's files and settings are still locked. It then waits for the unlock and
+picks up the recording. While it isn't recording but should be, it tries again
+every time iOS gives it a location.
 
 ## Gaps, battery and the battery saver log
 
@@ -452,6 +503,13 @@ matching and batches. It needs a network connection for the map data.
   paste it in Roads › Settings (the gear, top left). It's kept in the iPhone's Keychain:
   not in backups, exports or logs, and sent only to FlightAware. Without a key,
   the log notes the flight and the roads are mapped as usual.
+- **Flights not saved yet:** a flight that was found but couldn't be saved by
+  itself (no key, FlightAware out of reach, more than one fits, or it looks like
+  a connection) is listed at the top of the **Flight** tab until its path is
+  there or you swipe it away. Pick the right one, look it up again, or save it by
+  number. One reminder comes two days before FlightAware's 10 days are over. When
+  FlightAware was out of reach during an automatic map, it's also tried again by
+  itself.
 - **Map roads traveled** on a recording's page runs GPS history on that
   recording alone, with the GPS history tab's source and surface options, and
   the photos taken during it (with Use my photos on). If a list of photos can't
@@ -471,7 +529,7 @@ matching and batches. It needs a network connection for the map data.
   the folder), so the files copy to a PC as they are.
 
 Files live in the Files app under **On My iPhone › Waytrace › Road KML**
-(imported inputs in its **Inputs** folder).
+(imported inputs in its **Inputs** folder, runs' logs in **Logs**).
 
 ## Tests
 
@@ -489,8 +547,9 @@ Every GitHub build runs:
   (recomputed with the current script by `make_alias_fixture.py`) must come
   out the same in Swift.
 - **The app's tests on an iPhone simulator** (`WaytraceTests`): resting the
-  GPS, turn points, photo placement, the daily map queue, signing expiry, run
-  notifications, background pacing, the battery log, which recordings may be
+  GPS, turn points, photo placement, the daily map queue and reruns, signing
+  expiry, run notifications and logs, the recording and backup warnings, unsaved
+  flights, background pacing, the battery log, which recordings may be
   deleted, the photo-line KML and exports. They run inside the app, so the build also
   checks that it launches.
 
@@ -505,24 +564,26 @@ stay in step.
 | File | Role |
 |---|---|
 | `LocationRecorder.swift` | Core Location setup, the 10 s / 10 m sampling and turn points, the battery log, relaunch and resume |
+| `Startup.swift` | Launches before the phone's first unlock, and the marker of the recording that's going |
 | `SamplingPolicy.swift` | The sampling settings and their defaults |
 | `TrackStore.swift` | One CSV per recording in Documents/Tracks, appended per point |
 | `RecordingKML.swift` | Each recording's line KML (with photos), saved beside its CSV, finished or so far; the only file of a recording the backup keeps |
 | `TrackPoint.swift` | The point model, CSV format, time formats, distance maths |
 | `MotionAnnotator.swift` | Walking/driving labels from Core Motion history |
 | `Exporter.swift` | KML, Records.json, GPX, CSV and photo-map writers |
-| `Logic/` | Rules without any iOS dependency, tested on their own: `StillnessDetector` (when the GPS rests and wakes), `TurnDetector`, `RecordingLog` (gaps, rests, battery), `PhotoPlacer`, `PhotoPath` (the Photos tab's KML), `Cleanup` (which recordings may be deleted), `LiveBackup` (when the recording in progress is copied), `DailyPlan`, `SigningInfo`, `RunSummary`, `BackgroundPacer` |
+| `Logic/` | Rules without any iOS dependency, tested on their own: `StillnessDetector` (when the GPS rests and wakes), `TurnDetector`, `RecordingLog` (gaps, rests, battery), `PhotoPlacer`, `PhotoPath` (the Photos tab's KML), `Cleanup` (which recordings may be deleted), `LiveBackup` (when the recording in progress is copied), `DailyPlan` (the queue of maps, retries and reruns), `Rerun` (which maps to rerun), `Watchdog` (when to warn that a recording or the backup stopped), `UnsavedFlights`, `RunLogFile`, `SigningInfo`, `RunSummary`, `BackgroundPacer` |
 | `MotionWatch.swift` | Live activity and step count while recording, for resting the GPS |
-| `DailyRoads.swift` | The automatic daily road map |
+| `DailyRoads.swift` | The automatic daily road map, tried until it's complete, and reruns |
+| `UpdateAsk.swift` | The question after an update |
 | `Backup.swift` | Copies to the iCloud Drive folder, and deletes backed-up recordings from the phone |
-| `Notifier.swift` | Run-finished and signing-expiry notifications |
+| `Notifier.swift` | Every notification: runs, signing expiry, recording and backup trouble, flights |
 | `RunKeepAlive.swift` | Keeps a Road to KML run alive in the background |
 | `Logic/PhotoList.swift` | The photo list a GPS history run reads (`--photos`) |
 | `PhotoLibrary.swift` | Reads photo times and places for the KML, the daily road map and the Photos tab |
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
 | `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings. No screen has a button in its top right corner, which the owner's iPhone can't show: toolbar buttons go at the top left, **Save**, **Use point**, **Copy log** and **Cancel run** at the bottom, and a map's own buttons at its bottom right (`ScreenButtons.swift`) |
-| `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
+| `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), their logs (`RunLogs`), flights not saved yet (`FlightReminders`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
 | `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_trains.py (`Tracks/Trains.swift`), road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid, made-up subway line and offline fakes; the cross-check and alias parity tests |
 | `WaytraceTests/` | The app's tests (run on a simulator) |

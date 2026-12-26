@@ -1,7 +1,7 @@
 import Foundation
 
 /// The bookkeeping behind the automatic road map: which maps are waiting, when to try again
-/// after a failure, which points belong to a day, and what each file is called. Every
+/// after a failure or an incomplete map, which points belong to a day, and what each file is called. Every
 /// recording gets its own file for each day it covers, named after the recording
 /// (roads_2026-11-08_09-12-44.kml), and a name that's already used is never used again, so
 /// a later run can never overwrite an earlier map. There is no running "everywhere" map.
@@ -18,23 +18,46 @@ struct DailyPlan: Codable, Equatable, Sendable {
         var output: String?
         var attempts = 0
         var notBefore: Date?
+        /// The map was saved with parts missing (how much: MissingData.map), as the map servers
+        /// were busy. It's tried again, and a more complete one replaces it.
+        var partial: Int?
+        /// An earlier recording's map made again after an update: all of the recording at once.
+        var rerun: Bool?
 
-        var id: String { day + "|" + (recording ?? "*") }
+        var isRerun: Bool { rerun == true }
+        var id: String { day + "|" + (recording ?? "*") + (isRerun ? "|rerun" : "") }
+    }
+
+    /// How a round of reruns is going, for the message when it's done.
+    struct Reruns: Codable, Equatable, Sendable {
+        var saved = 0, empty = 0, failed = 0
+
+        var summary: String {
+            var s = "Reran \(saved) road map\(saved == 1 ? "" : "s")."
+            if empty > 0 { s += " \(empty) had no roads to map." }
+            if failed > 0 { s += " \(failed) couldn't be mapped: see Earlier runs in the Roads tab." }
+            return s
+        }
     }
 
     /// Stored under "days", the key earlier versions used, so a waiting queue survives updates.
     private(set) var entries: [Entry] = []
-    private enum CodingKeys: String, CodingKey { case entries = "days" }
+    private(set) var round: Reruns?
+    private enum CodingKeys: String, CodingKey { case entries = "days", round }
 
-    /// After this many failed runs a map is dropped (it can still be made by hand).
-    static let maxAttempts = 3
+    /// After this many runs that failed for a reason of their own, a map is dropped (it can
+    /// still be made by hand). When it's the map servers, it's tried until it works, about a
+    /// month: longer than that, something else must be wrong.
+    static let maxAttempts = 3, maxServerAttempts = 30
+    /// How long to wait after each try that the map servers let down; the last one repeats.
+    static let waits: [TimeInterval] = [30 * 60, 2 * 3600, 6 * 3600, 24 * 3600]
 
     var isEmpty: Bool { entries.isEmpty }
 
     /// For Settings: "2026-11-08 (2 recordings), 2026-11-09".
     var pendingSummary: String {
         var order: [String] = [], count: [String: Int] = [:]
-        for e in entries {
+        for e in entries where !e.isRerun {
             if count[e.day] == nil { order.append(e.day) }
             count[e.day, default: 0] += 1
         }
@@ -45,14 +68,61 @@ struct DailyPlan: Codable, Equatable, Sendable {
     /// keeps the name it was given.
     mutating func add(recording: String?, days new: [String]) {
         for d in Set(new).sorted() {
-            if let i = entries.firstIndex(where: { $0.day == d && $0.recording == recording }) {
+            if let i = entries.firstIndex(where: { $0.day == d && $0.recording == recording && !$0.isRerun }) {
                 entries[i].attempts = 0
                 entries[i].notBefore = nil
             } else {
                 entries.append(Entry(day: d, recording: recording))
             }
         }
-        entries.sort { ($0.day, $0.recording ?? "") < ($1.day, $1.recording ?? "") }
+        sort()
+    }
+
+    /// The day's own maps first, oldest first; then the reruns, newest first.
+    private mutating func sort() {
+        entries.sort { a, b in
+            if a.isRerun != b.isRerun { return b.isRerun }
+            let x = (a.day, a.recording ?? ""), y = (b.day, b.recording ?? "")
+            return a.isRerun ? x > y : x < y
+        }
+    }
+
+    // MARK: - Reruns
+
+    /// Queue these recordings' maps to be made again.
+    mutating func rerun(_ recordings: [String]) {
+        for r in recordings where !entries.contains(where: { $0.isRerun && $0.recording == r }) {
+            entries.append(Entry(day: String(r.prefix(10)), recording: r, rerun: true))
+        }
+        if round == nil, rerunsLeft > 0 { round = Reruns() }
+        sort()
+    }
+
+    var rerunsLeft: Int { entries.reduce(0) { $0 + ($1.isRerun ? 1 : 0) } }
+
+    mutating func stopReruns() {
+        entries.removeAll(where: \.isRerun)
+        round = nil
+    }
+
+    enum RerunResult { case saved, empty, failed }
+    /// Counts one. Returns what to say if that was the last.
+    mutating func reran(_ result: RerunResult) -> String? {
+        switch result {
+        case .saved: round?.saved += 1
+        case .empty: round?.empty += 1
+        case .failed: round?.failed += 1
+        }
+        guard rerunsLeft == 0, let r = round else { return nil }
+        round = nil
+        return r.summary
+    }
+
+    /// The map servers are down: no use asking them for the next one straight away.
+    private mutating func holdReruns(until: Date) {
+        for i in entries.indices where entries[i].isRerun && (entries[i].notBefore ?? .distantPast) < until {
+            entries[i].notBefore = until
+        }
     }
 
     /// Replaces an entry from an earlier version (a whole day) with one per recording.
@@ -63,9 +133,9 @@ struct DailyPlan: Codable, Equatable, Sendable {
         for r in recordings { add(recording: r, days: [day]) }
     }
 
-    /// The next map to make now, if any.
-    func next(now: Date) -> Entry? {
-        entries.first { ($0.notBefore ?? .distantPast) <= now }
+    /// The next map to make now, if any: one of the days' own, or a rerun, as allowed.
+    func next(now: Date, daily: Bool = true, reruns: Bool = true) -> Entry? {
+        entries.first { ($0.isRerun ? reruns : daily) && ($0.notBefore ?? .distantPast) <= now }
     }
 
     /// When the earliest waiting retry is due (for a timer).
@@ -86,18 +156,21 @@ struct DailyPlan: Codable, Equatable, Sendable {
         entries.removeAll { $0.id == id }
     }
 
-    /// A failed run: try again later (30 min, then 2 h), or give up after `maxAttempts`.
-    /// Returns true if it will be retried.
+    /// A run that failed, or (`partial`) made a map with that much missing: when to try again
+    /// (see `waits`), or nil if it's given up. `servers`: it was the map servers, so it's worth trying for far longer.
     @discardableResult
-    mutating func failed(_ id: String, now: Date) -> Bool {
-        guard let i = entries.firstIndex(where: { $0.id == id }) else { return false }
+    mutating func failed(_ id: String, servers: Bool = false, partial: Int? = nil, now: Date) -> Date? {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
         entries[i].attempts += 1
-        if entries[i].attempts >= Self.maxAttempts {
+        if let partial { entries[i].partial = min(partial, entries[i].partial ?? partial) }
+        if entries[i].attempts >= (servers ? Self.maxServerAttempts : Self.maxAttempts) {
             entries.remove(at: i)
-            return false
+            return nil
         }
-        entries[i].notBefore = now.addingTimeInterval(entries[i].attempts == 1 ? 30 * 60 : 2 * 3600)
-        return true
+        let at = now.addingTimeInterval(Self.waits[min(entries[i].attempts, Self.waits.count) - 1])
+        entries[i].notBefore = at
+        if servers && entries[i].isRerun { holdReruns(until: now.addingTimeInterval(Self.waits[0])) }
+        return at
     }
 
     // MARK: - File names
@@ -155,6 +228,10 @@ struct DailyPlan: Codable, Equatable, Sendable {
     /// recording and landed in the next (cut at midnight, or by STOP) is found with them.
     static func points(before first: Date, from recordings: [[TrackPoint]]) -> [TrackPoint] {
         points(from: recordings) { $0.time < first && $0.time >= first.addingTimeInterval(-86400) }
+    }
+
+    static func points(in span: ClosedRange<Date>, from recordings: [[TrackPoint]]) -> [TrackPoint] {
+        points(from: recordings) { span.contains($0.time) }
     }
 
     /// With "Start a new file each day" on: does a point at `date` belong in a new file, and not

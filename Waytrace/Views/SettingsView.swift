@@ -20,6 +20,9 @@ struct SettingsView: View {
     @State private var confirmCleanup = false
     @State private var cleanupNote: String?
     @State private var confirmForget = false
+    @State private var toRerun: [String] = []
+    @State private var confirmRerun = false
+    @State private var confirmStopReruns = false
 
     private let accuracyChoices: [Double] = [10, 20, 30, 40, 50, 65, 100, 200]
 
@@ -73,10 +76,31 @@ struct SettingsView: View {
                     if let r = daily.lastResult {
                         Text(r).font(.footnote).foregroundStyle(.secondary)
                     }
+                    if daily.plan.rerunsLeft > 0 {
+                        LabeledContent("Maps left to rerun", value: "\(daily.plan.rerunsLeft)")
+                        Button("Stop rerunning", role: .destructive) { confirmStopReruns = true }
+                            .confirmationDialog("Stop rerunning the \(daily.plan.rerunsLeft) maps that are left?",
+                                                isPresented: $confirmStopReruns, titleVisibility: .visible) {
+                                Button("Stop rerunning", role: .destructive) { daily.stopReruns() }
+                            } message: {
+                                Text("The maps that are done stay, and so do the old ones.")
+                            }
+                    } else {
+                        Button("Rerun earlier road maps…") {
+                            toRerun = daily.mapped()
+                            confirmRerun = true
+                        }
+                        .confirmationDialog(toRerun.isEmpty ? "No earlier road maps to rerun." : "Rerun \(toRerun.count) road map(s)?",
+                                            isPresented: $confirmRerun, titleVisibility: .visible) {
+                            if !toRerun.isEmpty { Button("Rerun") { daily.rerun(toRerun) } }
+                        } message: {
+                            if !toRerun.isEmpty { Text(Rerun.how) }
+                        }
+                    }
                 } header: {
                     Text("Daily road map")
                 } footer: {
-                    Text("When you press STOP, the recording is mapped using the GPS history settings from the Roads tab, into its own file named after it: Road KML/roads_YYYY-MM-DD_HH-MM-SS.kml (a part after midnight gets that day's date and 00-00-00). A recording running past midnight maps the finished day the next time you open the app. If the map servers are busy it tries again after 30 minutes and again after 2 hours.")
+                    Text("When you press STOP, the recording is mapped using the GPS history settings from the Roads tab, into its own file named after it: Road KML/roads_YYYY-MM-DD_HH-MM-SS.kml (a part after midnight gets that day's date and 00-00-00). A recording running past midnight maps the finished day the next time you open the app. If the map servers are busy, or a map has parts missing, it's tried again until it's complete: after 30 minutes, 2 hours and 6 hours, then once a day.")
                 }
 
                 Section {
@@ -148,7 +172,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Notifications and signing")
                 } footer: {
-                    Text("A notification comes when a run finishes, saying if anything went wrong (only if you've left the app). Two more notifications come before this install expires: one at 24 hours remaining, and a last call at 3 hours. “Last re-signed” shows when a Sideloadly refresh (or reinstall) last renewed it. If it says Not set, open the app once more, or send a test. With Sideloadly's automatic refresh (see the Waytrace README), your PC re-signs it over Wi-Fi before then. Reinstalling over the app keeps your recordings; deleting it erases them.")
+                    Text("A notification comes when a run finishes, saying if anything went wrong (only if you've left the app). Others come if a recording stops by itself or can't save points, if backups fail for a day, and before it's too late to save a flight. Two more notifications come before this install expires: one at 24 hours remaining, and a last call at 3 hours. “Last re-signed” shows when a Sideloadly refresh (or reinstall) last renewed it. If it says Not set, open the app once more, or send a test. With Sideloadly's automatic refresh (see the Waytrace README), your PC re-signs it over Wi-Fi before then. Reinstalling over the app keeps your recordings; deleting it erases them.")
                 }
 
                 Section {

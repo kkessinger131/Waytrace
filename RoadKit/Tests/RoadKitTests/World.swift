@@ -127,6 +127,7 @@ final class FakeWorld {
     var downloads: [(String, String, Int)] = []
     var bigTrackRequestsFail = false
     var allTrackRequestsFail = false
+    var tigerIsDown = false
     var nameOnceFails = false
     var hideWays: Set<Int64> = []
     private var tigerCache: [String: Data] = [:]
@@ -234,6 +235,7 @@ final class FakeWorld {
 
     func tiger(_ layer: String, _ fips: String, _ year: Int) throws -> Data? {
         downloads.append((layer, fips, year))
+        if tigerIsDown { throw NetError.timeout }
         if year > 2024 { return nil }                  // pretend newer years aren't published yet
         guard let data = World.tigerRows()[fips] else { return nil }
         let key = "\(layer)/\(fips)"
@@ -254,6 +256,7 @@ final class FakeWorld {
     /// County outlines: DC around the grid, Montgomery County MD up north.
     func countyShapes(_ year: Int) throws -> Data? {
         downloads.append(("COUNTY", "us", year))
+        if tigerIsDown { throw NetError.timeout }
         if year > 2024 { return nil }
         if let z = countyZip { return z }
         let L0 = World.LON0, A0 = World.LAT0

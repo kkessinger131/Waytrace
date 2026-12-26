@@ -76,6 +76,12 @@ final class LocationRecorder: NSObject, ObservableObject {
     private var stillness: StillnessDetector?
     private var tickTimer: Timer?
     private var liveBackup = LiveBackup(last: .distantPast)
+    /// Warns you if Waytrace stops running during a recording.
+    private lazy var watchdog = UserDefaults.standard.data(forKey: Key.watchdog)
+        .flatMap { try? JSONDecoder().decode(Watchdog.self, from: $0) } ?? Watchdog()
+    /// The troubles already told about in this recording.
+    private var told: Set<String> = []
+    private var triedToResume = Date.distantPast
     private static let restRegionID = "waytrace.resting"
 
     private enum Key {
@@ -83,11 +89,12 @@ final class LocationRecorder: NSObject, ObservableObject {
         static let askedForAlways = "recorder.askedForAlways"
         static let heartbeat = "recorder.heartbeat"
         static let waitedForAccess = "recorder.waitedForAccess"
+        static let watchdog = "recorder.watchdog"
     }
 
     private override init() {
+        // Nothing here may read the settings: see FirstUnlock.
         super.init()
-        SamplingPolicy.registerDefaults()
         manager.delegate = self
         authorization = manager.authorizationStatus
         hasPreciseLocation = manager.accuracyAuthorization == .fullAccuracy
@@ -123,7 +130,10 @@ final class LocationRecorder: NSObject, ObservableObject {
         closeWriter()
         sessionURL = nil
         UserDefaults.standard.removeObject(forKey: Key.activeSession)
+        RecordingMarker.name = nil
         isRecording = false
+        watchdog.stopped()
+        Notifier.shared.clearWatchdog()
         guard let finished else { return }
         if points.isEmpty {
             try? FileManager.default.removeItem(at: finished)
@@ -178,10 +188,11 @@ final class LocationRecorder: NSObject, ObservableObject {
     /// for a significant location change, after a crash, or when the app is simply reopened.
     func resumeIfNeeded() {
         guard !isRecording,
-              let fileName = UserDefaults.standard.string(forKey: Key.activeSession) else { return }
+              let fileName = RecordingMarker.name ?? UserDefaults.standard.string(forKey: Key.activeSession) else { return }
         let url = store.tracksDirectory.appendingPathComponent(fileName)
         guard FileManager.default.fileExists(atPath: url.path) else {
             UserDefaults.standard.removeObject(forKey: Key.activeSession)
+            RecordingMarker.name = nil
             return
         }
         switch manager.authorizationStatus {
@@ -199,6 +210,10 @@ final class LocationRecorder: NSObject, ObservableObject {
             message = "Couldn't reopen the track file: \(error.localizedDescription)"
             return
         }
+        UserDefaults.standard.set(fileName, forKey: Key.activeSession)
+        RecordingMarker.name = fileName
+        told = []
+        message = nil
         sessionURL = url
         sessionName = url.deletingPathExtension().lastPathComponent
         sessionStart = TrackStore.date(fromSessionName: sessionName ?? "") ?? existing.first?.time ?? Date()
@@ -310,6 +325,8 @@ final class LocationRecorder: NSObject, ObservableObject {
         log = RecordingLog()
         liveBackup = LiveBackup(last: Date())
         UserDefaults.standard.set(url.lastPathComponent, forKey: Key.activeSession)
+        RecordingMarker.name = url.lastPathComponent
+        told = []
         writeHeartbeat()
         libraryRevision += 1
         return true
@@ -360,6 +377,7 @@ final class LocationRecorder: NSObject, ObservableObject {
 
     private func startRestWatch() {
         stopRestWatch()
+        putOffWarning()
         UIDevice.current.isBatteryMonitoringEnabled = true
         noteBattery(force: true)
         tickTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
@@ -392,9 +410,41 @@ final class LocationRecorder: NSObject, ObservableObject {
     private func tick() {
         guard isRecording else { return }
         writeHeartbeat()
+        putOffWarning()
         noteBattery()
         if let e = stillness?.tick(Date()) { handle(e) }
         backUpInProgress()
+        DailyRoads.shared.tick()
+    }
+
+    // MARK: - Telling you when something stops the recording
+
+    /// Keeps the warning that Waytrace stopped running ahead of now (see Watchdog).
+    private func putOffWarning() {
+        guard let ahead = watchdog.tick(now: Date(), resting: stillness?.isResting == true) else { return }
+        Notifier.shared.setWatchdog(after: ahead)
+        if let d = try? JSONEncoder().encode(watchdog) { UserDefaults.standard.set(d, forKey: Key.watchdog) }
+    }
+
+    /// The app is being closed during a recording: say so now instead of in 20 minutes.
+    func appWillTerminate() {
+        guard isRecording else { return }
+        writeHeartbeat()
+        if let url = sessionURL { log.save(for: url) }
+        Notifier.shared.closedWhileRecording()
+    }
+
+    /// Something keeps points from being saved: shown in the app, and as a notification (once per
+    /// recording for each kind) unless you're looking at it.
+    private func trouble(_ kind: String, _ title: String, _ text: String) {
+        message = text
+        guard told.insert(kind).inserted, UIApplication.shared.applicationState != .active else { return }
+        Notifier.shared.recordingTrouble(kind, title: title, text: text)
+    }
+
+    /// Points are being saved again.
+    private func troubleOver(_ kind: String) {
+        if told.remove(kind) != nil { message = nil }
     }
 
     /// Copies the recording so far (its KML) to the backup folder when it's time (LiveBackup).
@@ -535,6 +585,11 @@ final class LocationRecorder: NSObject, ObservableObject {
     }
 
     private func ingest(_ locations: [CLLocation]) {
+        if !isRecording, Date().timeIntervalSince(triedToResume) > 60 {
+            // Relaunched for a recording that couldn't be picked up right then: try again.
+            triedToResume = Date()
+            resumeIfNeeded()
+        }
         guard isRecording else { return }
         for location in locations {
             guard location.horizontalAccuracy >= 0, // invalid fix
@@ -606,16 +661,17 @@ final class LocationRecorder: NSObject, ObservableObject {
         }
         rollOverIfNeeded(for: location.timestamp)
         guard let writer else {
-            message = "No open track file; press STOP and RECORD again."
+            trouble("save", "Waytrace can't save points", "No open track file; press STOP and RECORD again.")
             return false
         }
         let point = TrackPoint(location: location, segment: segment)
         do {
             try writer.append(point)
         } catch {
-            message = "Couldn't save a point: \(error.localizedDescription)"
+            trouble("save", "Waytrace can't save points", "Couldn't save a point: \(error.localizedDescription)")
             return false
         }
+        troubleOver("save")
         points.append(point)
         lastSaved = location
         turns.saved(course: TurnDetector.usableCourse(course: location.course, courseAccuracy: location.courseAccuracy,
@@ -628,7 +684,14 @@ final class LocationRecorder: NSObject, ObservableObject {
 
     private func authorizationChanged() {
         authorization = manager.authorizationStatus
+        let wasPrecise = hasPreciseLocation
         hasPreciseLocation = manager.accuracyAuthorization == .fullAccuracy
+        if isRecording, wasPrecise, !hasPreciseLocation {
+            trouble("precise", "Precise Location is off", "Waytrace is recording, but can't save points without Precise Location. "
+                    + "Turn it on in Settings › Privacy & Security › Location Services › Waytrace.")
+        } else if hasPreciseLocation {
+            troubleOver("precise")
+        }
         switch authorization {
         case .authorizedAlways, .authorizedWhenInUse:
             if startWhenAuthorized {
@@ -652,8 +715,10 @@ final class LocationRecorder: NSObject, ObservableObject {
         case .some(.locationUnknown):
             return // transient: no fix yet (tunnel, deep indoors); Core Location keeps trying
         case .some(.denied):
+            guard isRecording else { return }
             stop()
-            message = "Location access was turned off, so recording stopped."
+            trouble("access", "Recording stopped", "Location access was turned off, so recording stopped. "
+                    + "Turn it back on, then press RECORD.")
         default:
             message = text
         }

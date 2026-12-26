@@ -83,21 +83,29 @@ struct RoadsView: View {
             .navigationTitle("Road to KML")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // The newest run comes last, so the gear and the map stay where they are when it
-                // appears. Nothing at the top right: see ScreenButtons.swift.
+                // Nothing at the top right: see ScreenButtons.swift.
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                     Button { showFiles = true } label: { Label("Output files", systemImage: "map") }
-                    if let job = jobs.current {
-                        Button { showRun = true } label: {
+                    Button { showRun = true } label: {
+                        if let job = jobs.current {
                             Label("Last run", systemImage: job.status == .running ? "hourglass" : "list.bullet.rectangle")
+                        } else {
+                            Label("Earlier runs", systemImage: "list.bullet.rectangle")
                         }
                     }
                 }
             }
             .onChange(of: forms.mode) { _, _ in clearMessage() }
             .sheet(isPresented: $showRun) {
-                if let job = jobs.current { RunView(job: job).id(job.id) }
+                if let job = jobs.current {
+                    RunView(job: job).id(job.id)
+                } else {
+                    NavigationStack {
+                        RunLogsView()
+                            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Done") { showRun = false } } }
+                    }
+                }
             }
             .sheet(isPresented: $showAliases) {
                 AliasSheet(road: aliasRoad, state: aliasState, county: forms.mode == .road ? forms.road.county : "")
@@ -613,8 +621,44 @@ struct FlightSections: View {
     let bad: Set<String>
     let hasKey: Bool
     let openSettings: () -> Void
+    @ObservedObject private var reminders = FlightReminders.shared
+    @ObservedObject private var jobs = RoadJobs.shared
+    @State private var note: String?
+
+    /// The flights found in recordings that still have to be saved.
+    @ViewBuilder private var unsaved: some View {
+        if !reminders.flights.all.isEmpty {
+            Section {
+                ForEach(reminders.flights.all) { f in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("\(f.route), \(f.left.formatted(date: .abbreviated, time: .omitted))").font(.subheadline.weight(.semibold))
+                        Text("\(f.reason.prefix(1).uppercased() + f.reason.dropFirst()). FlightAware has it until about \(f.until.formatted(date: .abbreviated, time: .shortened)).")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(f.choices, id: \.self) { c in
+                            Button("\(c.ident), \(c.times)") { jobs.run(c.argv, label: "Flight \(c.ident)") }
+                        }
+                        if f.canLookUp && hasKey {
+                            Button("Look it up again") { note = reminders.lookUp(f) }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .font(.callout)
+                    .disabled(jobs.isRunning)
+                    .swipeActions {
+                        Button("Dismiss", role: .destructive) { reminders.dismiss(f) }
+                    }
+                }
+                if let note { Text(note).font(.caption).foregroundStyle(.orange) }
+            } header: {
+                Text("Not saved yet")
+            } footer: {
+                Text("Flights found in your recordings that couldn't be saved by themselves. Save one here or by its number below, or swipe to dismiss it. You get one reminder before FlightAware's 10 days are over.")
+            }
+        }
+    }
 
     var body: some View {
+        unsaved
         Section {
             FormField(title: "Flight number", text: $form.number, prompt: "UA 2311", invalid: bad.contains("number"),
                       capitalization: .characters)

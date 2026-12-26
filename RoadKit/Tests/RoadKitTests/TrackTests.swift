@@ -511,6 +511,27 @@ final class TrackEndToEndTests: EngineTestCase {
         XCTAssertTrue(try readKML(p!).contains(World.at(2, 3)))
     }
 
+    /// What the app goes by to try a map again: only what a server couldn't give.
+    func testWhatWasMissing() throws {
+        func missing(_ source: String) throws -> MissingData {
+            _ = runMain(["--track", try timeline(), "--date", "2026-10-30", "--source", source, "--no-outlines"])
+            return engine.missing
+        }
+        for source in ["osm", "auto", "tiger", "osm,tiger"] { XCTAssertFalse(try missing(source).any, source) }
+        fakes.allTrackRequestsFail = true
+        XCTAssertGreaterThan(try missing("osm").cells, 0)
+        XCTAssertGreaterThan(try missing("auto").cells, 0, "TIGER/Line stepped in, but it isn't what was asked for")
+        XCTAssertFalse(try missing("tiger").any, "nothing left from the run before")
+        fakes.allTrackRequestsFail = false
+        fakes.tigerIsDown = true
+        XCTAssertFalse(try missing("auto").any, "not needed")
+        XCTAssertEqual(try missing("osm,tiger"), MissingData(counties: 1))
+        fakes.tigerIsDown = false
+        // A road that isn't on the map isn't missing data.
+        fakes.hideWays = Set(World.WAYS.map(\.id))
+        XCTAssertFalse(try missing("osm").any)
+    }
+
     func testTrackDefaultFillsARoadMissingFromOSM() throws {
         fakes.hideWays = Set(World.WAYS.filter { $0.tags["name"] == "Connecticut Avenue Northwest" }.map(\.id))
         let (code, out, p) = runMain(["--track", try timeline(), "--date", "2026-10-30", "--no-outlines"])

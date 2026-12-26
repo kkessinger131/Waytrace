@@ -86,6 +86,25 @@ public struct Services {
     }
 }
 
+/// What a run couldn't get because a server was busy or out of reach: the same run may get it
+/// later. (A county or a flight that isn't there at all doesn't count.)
+public struct MissingData: Equatable, Sendable {
+    /// Squares of the OSM map (Tracks.cellDeg) around the trips.
+    public var cells = 0
+    /// TIGER/Line county files, or the list of counties itself.
+    public var counties = 0
+    /// Flights FlightAware couldn't be asked about.
+    public var flights = 0
+
+    public init(cells: Int = 0, counties: Int = 0, flights: Int = 0) {
+        (self.cells, self.counties, self.flights) = (cells, counties, flights)
+    }
+
+    public var any: Bool { map > 0 || flights > 0 }
+    /// How much of the map is missing, to compare two runs of the same trips.
+    public var map: Int { cells + 50 * counties }
+}
+
 /// The road_to_kml engine. One instance holds the settings; each run (`main`) starts with
 /// fresh per-run caches, like a new process of road_to_kml.py.
 public final class RoadToKML: @unchecked Sendable {
@@ -128,6 +147,8 @@ public final class RoadToKML: @unchecked Sendable {
     public internal(set) var flightOutputs: [String] = []
     /// Flights that could be one you took, when the run couldn't tell which.
     public internal(set) var flightChoices: [FlightChoice] = []
+    /// What couldn't be downloaded during the current run, for the app to try again.
+    public internal(set) var missing = MissingData()
     /// The flights that couldn't be saved, and why, for the app's notes.
     public internal(set) var flightTroubles: [FlightTrouble] = []
     /// The trips read by the last --track run (for the app's map).

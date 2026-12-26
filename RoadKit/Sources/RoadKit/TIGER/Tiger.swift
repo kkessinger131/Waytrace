@@ -22,11 +22,12 @@ extension RoadToKML {
 
     /// _download_tiger_roads: one county's roads (newest year), or nil.
     func downloadTigerRoads(_ fips: String) throws -> (ShapeTable, Int)? {
-        var zip: Data?, year = 0
+        var zip: Data?, year = 0, unreachable = false
         for y in tigerYears() {
             let data: Data?
             do { data = try downloadTiger("ROADS", fips, y) } catch where RoadToKML.isDownloadError(error) {
                 log("  Download failed (\(y)): \(error)")
+                unreachable = true
                 continue
             }
             guard let data else {
@@ -40,6 +41,7 @@ extension RoadToKML {
         }
         guard let zip else {
             log("  ERROR: Could not download TIGER/Line shapefile for any recent year.")
+            if unreachable { missing.counties += 1 }
             return nil
         }
         guard let table = try Shapefile.readZip(zip, ext: ".shp") else {
@@ -192,6 +194,7 @@ extension RoadToKML {
             }
         }
         log("  ERROR: Could not download the county outlines.")
+        missing.counties += 1
         return nil
     }
 

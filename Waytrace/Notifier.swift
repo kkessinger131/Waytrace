@@ -5,7 +5,8 @@ import UIKit
 
 /// The app's notifications: a Road to KML run has finished (saying whether anything went
 /// wrong); this install's signing runs out in 24 hours, and a last call 3 hours before; the
-/// app was re-signed; a recording picked up again after a long gap.
+/// app was re-signed; a recording stopped by itself, can't save points, or picked up again after
+/// a long gap; backups keep failing; a flight still has to be saved.
 @MainActor
 final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
@@ -80,6 +81,81 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
         center.add(UNNotificationRequest(identifier: "gap-\(Int(gap.to.timeIntervalSince1970))", content: content, trigger: nil))
     }
 
+    // MARK: - Recording
+
+    private static let watchdogID = "recording-stopped"
+
+    /// Sets the warning that Waytrace stopped running, in place of the one that was waiting. It
+    /// only ever appears if nothing puts it off again.
+    func setWatchdog(after delay: TimeInterval) {
+        let content = UNMutableNotificationContent()
+        content.title = "Waytrace may have stopped recording"
+        content.body = "It hasn't been running since about \(Date().formatted(date: .omitted, time: .shortened)). Open it to carry on recording."
+        content.sound = .default
+        center.removeDeliveredNotifications(withIdentifiers: [Self.watchdogID])      // it is running
+        center.add(UNNotificationRequest(identifier: Self.watchdogID, content: content,
+                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)))
+    }
+
+    func clearWatchdog() {
+        center.removePendingNotificationRequests(withIdentifiers: [Self.watchdogID])
+        center.removeDeliveredNotifications(withIdentifiers: [Self.watchdogID])
+    }
+
+    /// Waytrace is being closed during a recording. Waits (a second at most) for iOS to take the
+    /// notification, as the app is gone after this.
+    func closedWhileRecording() {
+        let content = UNMutableNotificationContent()
+        content.title = "Waytrace was closed while recording"
+        content.body = "Nothing is being recorded now. Open it to carry on where it left off."
+        content.sound = .default
+        let taken = DispatchSemaphore(value: 0)
+        center.add(UNNotificationRequest(identifier: Self.watchdogID, content: content,
+                                         trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))) { _ in taken.signal() }
+        _ = taken.wait(timeout: .now() + 1)
+    }
+
+    /// Recording stopped, or points can't be saved.
+    func recordingTrouble(_ kind: String, title: String, text: String) {
+        send("recording-\(kind)", title, text)
+    }
+
+    /// Copying to the backup folder has been failing for a while.
+    func backupFailing(_ result: String) {
+        send("backup-failing", "Waytrace's backup isn't working", "\(result)\nCheck it in Settings › Backup.")
+    }
+
+    private func send(_ id: String, _ title: String, _ body: String, sound: Bool = true, thread: String = "") {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = sound ? .default : nil
+        content.threadIdentifier = thread
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    // MARK: - Flights still to save
+
+    /// One reminder for each unsaved flight while FlightAware still has it.
+    func remind(of flights: [UnsavedFlight], now: Date = Date()) {
+        Task {
+            let old = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("flight-") }
+            center.removePendingNotificationRequests(withIdentifiers: old)
+            for f in flights {
+                guard let at = f.reminder(now: now) else { continue }
+                let content = UNMutableNotificationContent()
+                content.title = "\(f.route), \(f.left.formatted(.dateTime.month(.abbreviated).day())), isn't saved yet"
+                content.body = "\(f.reason.prefix(1).uppercased() + f.reason.dropFirst()). FlightAware has it until about "
+                    + "\(f.until.formatted(date: .abbreviated, time: .shortened)). It's listed in the Roads tab under Flight."
+                content.sound = .default
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(5, at.timeIntervalSince(now)), repeats: false)
+                try? await center.add(UNNotificationRequest(identifier: "flight-\(f.id)", content: content, trigger: trigger))
+            }
+        }
+    }
+
+    // MARK: -
+
     /// Called whenever the app comes on screen: asks for permission if iOS has never asked
     /// (iOS itself only ever asks once), then schedules the expiry warning and reads back
     /// what iOS actually has pending. Earlier versions asked only if a separate "app is
@@ -129,17 +205,23 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
     // MARK: - Runs
 
     func runFinished(_ job: RoadJob, automatic: Bool) {
-        guard notifyRuns else { return }
+        guard notifyRuns, !job.isQuiet else { return }
         if !automatic && UIApplication.shared.applicationState == .active { return }
         let outcome: RunSummary.Outcome = job.status == .done ? .done : job.status == .cancelled ? .cancelled : .failed
         let text = RunSummary.make(label: job.label, outcome: outcome, error: job.errorLine,
                                    log: job.lines.map(\.text), outputs: job.outputs.map(\.path))
         let content = UNMutableNotificationContent()
         content.title = text.title
-        content.body = text.body
+        content.body = text.body + (automatic && job.missing.any ? "\nWaytrace keeps trying by itself until it's complete." : "")
         content.sound = text.hasProblems ? .default : nil
         content.threadIdentifier = "runs"
         center.add(UNNotificationRequest(identifier: "run-\(job.id.uuidString)", content: content, trigger: nil))
+    }
+
+    /// The last of the reruns after an update is done.
+    func rerunsFinished(_ summary: String) {
+        guard notifyRuns else { return }
+        send("reruns", "Your earlier road maps are rerun", summary, sound: false, thread: "runs")
     }
 
     // MARK: - Signing

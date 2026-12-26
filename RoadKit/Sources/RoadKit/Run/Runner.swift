@@ -24,6 +24,7 @@ extension RoadToKML {
         flightOutputs = []
         flightChoices = []
         flightTroubles = []
+        missing = MissingData()
         log.resetLastError()
         do {
             let out = try main(argv)

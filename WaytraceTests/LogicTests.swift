@@ -275,23 +275,88 @@ final class DailyPlanTests: XCTestCase {
         p.add(recording: "2026-11-06_08-00-00", days: ["2026-11-06"])
         XCTAssertEqual(p.next(now: t0)?.id, a)
         p.setOutput("roads_2026-11-06_08-00-00.kml", for: a)
-        XCTAssertTrue(p.failed(a, now: t0))
+        XCTAssertNotNil(p.failed(a, now: t0))
         XCTAssertEqual(p.next(now: t0)?.id, b, "a failed map waits")
         XCTAssertEqual(p.nextRetry(after: t0), t0.addingTimeInterval(1800))
         XCTAssertEqual(p.next(now: t0.addingTimeInterval(1800))?.id, a)
-        XCTAssertTrue(p.failed(a, now: t0))
+        XCTAssertNotNil(p.failed(a, now: t0))
         XCTAssertEqual(p.nextRetry(after: t0), t0.addingTimeInterval(7200))
         p.add(recording: "2026-11-06_08-00-00", days: ["2026-11-06"])          // queued again: fresh start
         XCTAssertEqual(p.next(now: t0)?.id, a)
         XCTAssertEqual(p.next(now: t0)?.output, "roads_2026-11-06_08-00-00.kml", "keeps the name it was given")
-        XCTAssertTrue(p.failed(a, now: t0))
-        XCTAssertTrue(p.failed(a, now: t0))
-        XCTAssertFalse(p.failed(a, now: t0), "third failure: dropped")
+        XCTAssertNotNil(p.failed(a, now: t0))
+        XCTAssertNotNil(p.failed(a, now: t0))
+        XCTAssertNil(p.failed(a, now: t0), "third failure: dropped")
         XCTAssertEqual(p.entries.map(\.id), [b])
         let round = try? JSONDecoder().decode(DailyPlan.self, from: JSONEncoder().encode(p))
         XCTAssertEqual(round, p)
         p.finished(b)
         XCTAssertTrue(p.isEmpty)
+    }
+
+    func testBusyMapServersAreTriedUntilTheMapIsComplete() {
+        var p = DailyPlan()
+        let a = "2026-11-06|2026-11-06_08-00-00"
+        p.add(recording: "2026-11-06_08-00-00", days: ["2026-11-06"])
+        let waits = (0..<6).map { _ in p.failed(a, servers: true, now: t0)!.timeIntervalSince(t0) / 3600 }
+        XCTAssertEqual(waits, [0.5, 2, 6, 24, 24, 24])
+        XCTAssertNil(p.entries[0].partial, "nothing was saved")
+        // A map was saved with parts missing: it's still tried again, and the best one counts.
+        p.failed(a, servers: true, partial: 40, now: t0)
+        p.failed(a, servers: true, partial: 55, now: t0)
+        XCTAssertEqual(p.entries[0].partial, 40)
+        p.failed(a, servers: true, partial: 3, now: t0)
+        XCTAssertEqual(p.entries[0].partial, 3)
+        for _ in 0..<25 { p.failed(a, servers: true, now: t0) }
+        XCTAssertTrue(p.isEmpty, "not for ever")
+    }
+
+    func testRerunsComeAfterTheDaysOwnMaps() throws {
+        var p = DailyPlan()
+        p.rerun(["2026-11-06_08-00-00", "2026-12-23_00-00-00", "2026-12-01_09-00-00", "2026-12-01_09-00-00"])
+        XCTAssertEqual(p.rerunsLeft, 3)
+        p.add(recording: "2026-12-26_00-00-00", days: ["2026-12-26"])
+        p.add(recording: "2026-12-23_00-00-00", days: ["2026-12-23"])       // its own map, besides its rerun
+        XCTAssertEqual(p.entries.map(\.id), ["2026-12-23|2026-12-23_00-00-00", "2026-12-26|2026-12-26_00-00-00",
+                                             "2026-12-23|2026-12-23_00-00-00|rerun", "2026-12-01|2026-12-01_09-00-00|rerun",
+                                             "2026-11-06|2026-11-06_08-00-00|rerun"], "newest first")
+        XCTAssertEqual(p.pendingSummary, "2026-12-23, 2026-12-26")
+        XCTAssertEqual(p.next(now: t0, daily: false)?.id, "2026-12-23|2026-12-23_00-00-00|rerun")
+        XCTAssertEqual(p.next(now: t0, reruns: false)?.id, "2026-12-23|2026-12-23_00-00-00")
+        // The map servers are down: the others wait too, but the days' own maps don't.
+        p.failed("2026-12-23|2026-12-23_00-00-00|rerun", servers: true, now: t0)
+        XCTAssertNil(p.next(now: t0.addingTimeInterval(1700), daily: false))
+        XCTAssertNotNil(p.next(now: t0.addingTimeInterval(1800), daily: false))
+        XCTAssertNotNil(p.next(now: t0, reruns: false))
+        XCTAssertEqual(try JSONDecoder().decode(DailyPlan.self, from: JSONEncoder().encode(p)), p)
+        // The last one says how it went.
+        p.finished("2026-12-23|2026-12-23_00-00-00|rerun")
+        XCTAssertNil(p.reran(.saved))
+        p.finished("2026-12-01|2026-12-01_09-00-00|rerun")
+        XCTAssertNil(p.reran(.empty))
+        p.finished("2026-11-06|2026-11-06_08-00-00|rerun")
+        XCTAssertEqual(p.reran(.saved), "Reran 2 road maps. 1 had no roads to map.")
+        p.rerun(["2026-11-06_08-00-00"])
+        p.stopReruns()
+        XCTAssertEqual(p.entries.count, 2)
+        XCTAssertNil(p.reran(.failed), "stopped: nothing to say")
+    }
+
+    func testWhichMapsCanBeRerun() {
+        let maps = DailyPlan.takenNames(["roads_2026-12-23_00-00-00_2.kml", ".roads_2026-12-01_09-00-00.kml.icloud", "roads_2026-11-06.kml",
+                                         "track_2026-11-10_07-30-00_Records_osm.kml", "roads_2026-12-26_08-00-00.kml", "DCA-ORD UAL512 20261030.kml"])
+        let names = ["2026-12-23_00-00-00", "2026-12-23_00-00-00-2", "2026-12-01_09-00-00", "2026-11-06_08-00-00", "2026-11-10_07-30-00",
+                     "2026-12-24_00-00-00", "2026-12-26_08-00-00", "notes"]
+        XCTAssertEqual(Rerun.mapped(recordings: names, maps: maps, active: "2026-12-26_08-00-00"),
+                       ["2026-12-23_00-00-00", "2026-12-01_09-00-00", "2026-11-10_07-30-00", "2026-11-06_08-00-00"])
+        XCTAssertTrue(Rerun.question(1, build: "25").hasPrefix("Waytrace was updated to build 25. 1 recording has a road map from before"))
+    }
+
+    func testTheTimesInARecordingsKML() {
+        let pts = (0..<5).map { pt(Double($0) * 60, 38.9, -77 + 0.01 * Double($0), activity: "automotive") }
+        let kml = Exporter.kml([ExportTrack(name: "day", points: pts)], title: "day")
+        XCTAssertEqual(Rerun.span(ofKML: kml), pts[0].time...pts[4].time)
+        XCTAssertNil(Rerun.span(ofKML: "<kml></kml>"))
     }
 
     func testQueueFromEarlierVersionIsSplitPerRecording() throws {
