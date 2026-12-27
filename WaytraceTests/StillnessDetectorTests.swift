@@ -55,8 +55,10 @@ final class StillnessDetectorTests: XCTestCase {
         XCTAssertNil(d.fix(fix(0)))
         XCTAssertNil(d.motion(still, at: at(1)))
         XCTAssertTrue(run(&d, 0, 225).isEmpty, "not before 4 minutes")
+        XCTAssertEqual(d.tickEvery, 15)
         XCTAssertEqual(d.tick(at(240)), .rest)
         XCTAssertTrue(d.isResting)
+        XCTAssertEqual(d.tickEvery, 30, "fewer wake-ups while resting")
     }
 
     func testRedLightAndTrafficJamNeverRest() {
@@ -245,7 +247,7 @@ final class StillnessDetectorTests: XCTestCase {
         }
     }
 
-    func testWithoutASignalItLooksTenSecondsEveryMinute() {
+    func testWithoutASignalItLooksFifteenSecondsEveryMinute() {
         var d = StillnessDetector(motionAvailable: true, now: t0)
         _ = d.fix(fix(0))
         _ = d.motion(driving, at: at(1))
@@ -256,7 +258,7 @@ final class StillnessDetectorTests: XCTestCase {
         let looks = stride(from: 2, to: e.count - 1, by: 2).map { (e[$0], e[$0 + 1]) }
         XCTAssertEqual(looks.map(\.0.0), [195, 255, 315, 375, 435])
         XCTAssertTrue(looks.allSatisfy { $0.0.1 == .startLook && $0.1.1 == .endLook })
-        XCTAssertEqual(looks.map { $0.1.0 - $0.0.0 }, [10, 10, 10, 10, 30], "every fifth look is longer")
+        XCTAssertEqual(looks.map { $0.1.0 - $0.0.0 }, [15, 15, 15, 15, 30], "every fifth look is longer")
         XCTAssertTrue(d.isLost)
         XCTAssertNil(d.fix(fix(520, north: 9000, acc: 1400)), "a cell-tower position changes nothing")
         XCTAssertEqual(d.fix(fix(556, north: 9000, acc: 12)), .found)
@@ -282,7 +284,7 @@ final class StillnessDetectorTests: XCTestCase {
         XCTAssertEqual(d.phase, .lost)
         XCTAssertEqual(d.steps(20, at: at(230)), .startLook, "getting off the train")
         XCTAssertNil(d.steps(24, at: at(233)))
-        XCTAssertEqual(d.tick(at(240)), .endLook)
+        XCTAssertEqual(d.tick(at(245)), .endLook)
         XCTAssertNil(d.steps(60, at: at(265)), "still walking: every minute will do")
         XCTAssertEqual(d.steps(80, at: at(1000)), .wake("walking"), "long since the last full search")
         XCTAssertEqual(d.phase, .active)

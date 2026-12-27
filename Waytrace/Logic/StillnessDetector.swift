@@ -22,7 +22,7 @@ import Foundation
 ///
 /// **No signal** (a plane, a tunnel, the Metro). Searching for satellites costs as much as
 /// using them. After 2 minutes without a position good enough to save, the GPS is let off and
-/// looks again for 10 s every minute. Every fifth look lasts 30 s, as a GPS that has been off
+/// looks again for 15 s every minute. Every fifth look lasts 30 s, as a GPS that has been off
 /// for long can need that. Setting off on foot or by car gets a whole new search straight
 /// away, at most once in 10 minutes, and a look otherwise.
 ///
@@ -52,7 +52,7 @@ struct StillnessDetector: Sendable {
         var lostAfter: TimeInterval = 120
         var probeFor: TimeInterval = 15
         var lookEvery: TimeInterval = 60
-        var lookFor: TimeInterval = 10
+        var lookFor: TimeInterval = 15
         var longLook = 5
         var longLookFor: TimeInterval = 30
         var searchAgainAfter: TimeInterval = 600
@@ -157,6 +157,9 @@ struct StillnessDetector: Sendable {
         case .looking(let since): return since.addingTimeInterval(lookLength)
         }
     }
+
+    /// How often to call `tick`: less often while resting, as each call wakes the app.
+    var tickEvery: TimeInterval { isResting ? 30 : 15 }
 
     private var lookLength: TimeInterval { looks % config.longLook == 0 ? config.longLookFor : config.lookFor }
 

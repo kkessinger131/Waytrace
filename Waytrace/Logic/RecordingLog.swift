@@ -163,7 +163,7 @@ struct RecordingLog: Codable, Equatable, Sendable {
 }
 
 /// Why Waytrace wasn't running for a while, worked out from a "heartbeat" it saves every
-/// 15 seconds while recording and what it finds when it starts again.
+/// 15 seconds while recording (30 while the GPS rests) and what it finds when it starts again.
 enum Interruption {
     struct Heartbeat: Codable, Equatable, Sendable {
         var time: Date

@@ -77,7 +77,7 @@ final class LocationRecorder: NSObject, ObservableObject {
     private let motion = MotionWatch()
     private var stillness: StillnessDetector?
     private var tickTimer: Timer?
-    /// Ends a look or a GPS check on time (the tick comes only every 15 s).
+    /// Ends a look or a GPS check on time (the tick comes only every 15 to 30 s).
     private var dueTimer: Timer?
     private var liveBackup = LiveBackup(last: .distantPast)
     /// Warns you if Waytrace stops running during a recording.
@@ -268,7 +268,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         writeHeartbeat()
     }
 
-    /// Saved every 15 s while recording, so a restart can tell when Waytrace was last running
+    /// Saved every 15 s while recording (30 s while the GPS rests), so a restart can tell when Waytrace was last running
     /// and what changed since.
     private func writeHeartbeat() {
         let beat = Interruption.Heartbeat(time: Date(), boot: Self.bootTime(), expiry: launchExpiry, build: Self.build)
@@ -385,9 +385,7 @@ final class LocationRecorder: NSObject, ObservableObject {
         putOffWarning()
         UIDevice.current.isBatteryMonitoringEnabled = true
         noteBattery(force: true)
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { _ in
-            MainActor.assumeIsolated { LocationRecorder.shared.tick() }
-        }
+        paceTick()
         guard policy.restWhenStill else { return }
         var config = StillnessDetector.Config()
         config.restAfter = policy.restAfterMinutes * 60
@@ -413,6 +411,19 @@ final class LocationRecorder: NSObject, ObservableObject {
         stopRestRegion()
         restingSince = nil
         lostSince = nil
+    }
+
+    /// The timer for `tick`: every 15 s, and every 30 s while the GPS rests, when iOS may also
+    /// shift it a little to share a wake-up with something else.
+    private func paceTick() {
+        let every = stillness?.tickEvery ?? 15
+        if let t = tickTimer, t.isValid, t.timeInterval == every { return }
+        tickTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { _ in
+            MainActor.assumeIsolated { LocationRecorder.shared.tick() }
+        }
+        timer.tolerance = every > 15 ? 5 : 0
+        tickTimer = timer
     }
 
     private func tick() {
@@ -490,7 +501,10 @@ final class LocationRecorder: NSObject, ObservableObject {
 
     private func handle(_ event: StillnessDetector.Event) {
         let clock = Date().formatted(date: .omitted, time: .shortened)
-        defer { scheduleDue() }
+        defer {
+            scheduleDue()
+            paceTick()
+        }
         switch event {
         case .rest:
             setCoarse()
