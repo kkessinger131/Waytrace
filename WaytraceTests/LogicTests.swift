@@ -126,11 +126,11 @@ final class PhotoPlacerTests: XCTestCase {
         let c = PhotoCheck(inKML: saved(PhotoPlacer.place([one], on: walk).markers), found: PhotoPlacer.place([one, late], on: walk).markers)
         XCTAssertEqual([c.new, c.changed, c.gone.count], [1, 0, 0])
         XCTAssertTrue(c.changes(keepingGone: true))
-        XCTAssertEqual(c.summary(keepingGone: true, backedUp: true), "The KML now has 2 photos and videos: 1 added. It's being backed up.")
+        XCTAssertEqual(c.summary(keepingGone: true, remade: true, backedUp: true), "The KML now has 2 photos and videos: 1 added. It's being backed up.")
         let same = PhotoCheck(inKML: saved(c.found), found: c.found)
         XCTAssertFalse(same.changes(keepingGone: true))
-        XCTAssertEqual(same.summary(keepingGone: true, backedUp: true), "Nothing new: the KML already has 2 photos and videos.")
-        XCTAssertEqual(PhotoCheck(inKML: [], found: [], unplaced: 1).summary(keepingGone: true, backedUp: false),
+        XCTAssertEqual(same.summary(keepingGone: true, remade: false, backedUp: true), "Nothing new: the KML already has 2 photos and videos.")
+        XCTAssertEqual(PhotoCheck(inKML: [], found: [], unplaced: 1).summary(keepingGone: true, remade: false, backedUp: false),
                        "No photos or videos were taken during this recording. 1 without a location couldn't be placed on the recording.")
     }
 
@@ -143,7 +143,7 @@ final class PhotoPlacerTests: XCTestCase {
         XCTAssertEqual(c.markers(keepingGone: true).map(\.photo.fileName), ["IMG_0001.HEIC", "DSC_0042.JPG", "IMG_0002.HEIC"], "in time order")
         XCTAssertEqual(c.markers(keepingGone: false).map(\.photo.fileName), ["DSC_0042.JPG", "IMG_0002.HEIC"])
         XCTAssertTrue(c.question.hasPrefix("Waytrace can't find 1 photo "))
-        XCTAssertEqual(c.summary(keepingGone: false, backedUp: false), "The KML now has 2 photos and videos: 1 added, 1 removed.")
+        XCTAssertEqual(c.summary(keepingGone: false, remade: true, backedUp: false), "The KML now has 2 photos and videos: 1 added, 1 removed.")
         let all = PhotoCheck(inKML: saved([c.gone[0]]), found: [])
         XCTAssertFalse(all.changes(keepingGone: true), "every photo cleared off the phone: nothing is lost")
         XCTAssertTrue(all.changes(keepingGone: false))
@@ -156,7 +156,35 @@ final class PhotoPlacerTests: XCTestCase {
         let now = PhotoPlacer.place([photo(90, "IMG_0001.HEIC", lat: 38.97, lon: -77.02), photo(300, "IMG_0002.HEIC", lat: 38.96, lon: -77.01), k], on: walk).markers
         let c = PhotoCheck(inKML: old, found: now)
         XCTAssertEqual([c.new, c.changed, c.gone.count], [0, 2, 0])
-        XCTAssertEqual(c.summary(keepingGone: true, backedUp: false), "The KML now has 3 photos and videos: 2 updated.")
+        XCTAssertEqual(c.summary(keepingGone: true, remade: true, backedUp: false), "The KML now has 3 photos and videos: 2 updated.")
+    }
+
+    func testAnOlderKMLIsBroughtUpToDate() {
+        let c = PhotoCheck(inKML: [], found: [])
+        XCTAssertEqual(c.summary(keepingGone: true, remade: true, backedUp: true),
+                       "No photos or videos were taken during this recording. It was remade in the app's newest layout. It's being backed up.")
+        let m = PhotoPlacer.place((0..<40).map { photo(Double($0) * 7.013, "IMG_\($0).HEIC") }, on: walk).markers
+        for hours in [-8, 0, 5] {
+            let zone = TimeZone(secondsFromGMT: hours * 3600)!
+            let kml = Exporter.kml([ExportTrack(name: "walk", points: walk)], title: "walk", photos: [m], zone: zone)
+            XCTAssertEqual(PhotoCheck.zone(ofKML: kml), zone)
+            XCTAssertEqual(Exporter.kml([ExportTrack(name: "walk", points: walk)], title: "walk", photos: [PhotoCheck.markers(inKML: kml)], zone: zone), kml,
+                           "with its own photos and zone it comes out the same, to the letter")
+        }
+        XCTAssertNil(PhotoCheck.zone(ofKML: "<kml></kml>"))
+    }
+
+    func testPhotosTakenDuringAGapStayTogether() {
+        // The phone died for 70 minutes; another one took photos every minute from 20 to 50.
+        let pts = [pt(0, 38.9, -77.0, seg: 0), pt(60, 38.901, -77.0, seg: 0), pt(70 * 60, 39.0, -77.0, seg: 1), pt(71 * 60, 39.001, -77.0, seg: 1)]
+        func photos(_ minutes: any Sequence<Int>) -> [PhotoMarker] {
+            minutes.map { PhotoMarker(photo: photo(Double($0) * 60, "IMG"), latitude: 1, longitude: 2, source: .photo) }
+        }
+        func segments(_ m: [PhotoMarker]) -> [Int] { Exporter.lineWithPhotos(pts, m).filter { $0.latitude == 1 }.map(\.segment) }
+        XCTAssertEqual(segments(photos(20...50)), Array(repeating: 0, count: 31), "one line, broken before the drive")
+        XCTAssertEqual(segments(photos(40...65)), Array(repeating: 1, count: 26), "nearer the end: they lead into the drive")
+        XCTAssertEqual(segments(photos([5, 6, 60, 61])), [0, 0, 1, 1], "two groups: broken between them")
+        XCTAssertEqual(Exporter.lineWithPhotos(pts, photos(20...50)).map(\.time), Exporter.lineWithPhotos(pts, photos(20...50)).map(\.time).sorted())
     }
 
     func testPhotoVertexJoinsTheNearerStretch() {

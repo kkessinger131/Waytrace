@@ -70,9 +70,10 @@ enum Exporter {
     /// The recording's line and every point, plus a camera point for each photo or video in
     /// `photos` (one list per track). A photo is also a vertex of the line, slotted in by the
     /// time it was taken, and sits among the points in time order.
-    static func kml(_ tracks: [ExportTrack], title: String, photos: [[PhotoMarker]] = []) -> String {
-        let local = TimeFormats.local()
+    static func kml(_ tracks: [ExportTrack], title: String, photos: [[PhotoMarker]] = [], zone: TimeZone = .current) -> String {
+        let local = TimeFormats.local(zone)
         let clock = DateFormatter()
+        clock.timeZone = zone
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.dateFormat = "HH:mm:ss"
 
@@ -83,7 +84,7 @@ enum Exporter {
         x.append("<name>\(xml(title))</name>")
         x.append(#"<Style id="track"><LineStyle><color>ff0000ff</color><width>4</width></LineStyle></Style>"#)
         x.append(#"<Style id="fix"><IconStyle><scale>0.6</scale><Icon><href>http://maps.google.com/mapfiles/kml/shapes/placemark_circle.png</href></Icon></IconStyle><LabelStyle><scale>0</scale></LabelStyle></Style>"#)
-        x.append(#"<Style id="gap"><LineStyle><color>ff00ffff</color><width>2</width></LineStyle><IconStyle><color>ff00ffff</color><Icon><href>http://maps.google.com/mapfiles/kml/shapes/caution.png</href></Icon></IconStyle></Style>"#)
+        x.append(#"<Style id="gap"><LineStyle><color>ff00ffff</color><width>2</width></LineStyle></Style>"#)
         if photos.contains(where: { !$0.isEmpty }) { x += photoStyles }
 
         for (i, track) in tracks.enumerated() where !track.points.isEmpty {
@@ -108,11 +109,12 @@ enum Exporter {
             x.append(markers.isEmpty ? "<name>Points</name>" : "<name>Points and photos (\(markers.count) photo\(markers.count == 1 ? "" : "s"))</name>")
             x += items.map(\.text)
             x.append("</Folder>")
-            if !track.gaps.isEmpty {
+            let gaps = track.gaps.compactMap { gapPlacemark($0, clock: clock) }
+            if !gaps.isEmpty {
                 x.append("<Folder>")
-                x.append("<name>Gaps (\(track.gaps.count))</name>")
+                x.append("<name>Gaps (\(gaps.count))</name>")
                 x.append("<description>Times Waytrace wasn't running. A yellow line joins the last point before each gap to the first one after.</description>")
-                for g in track.gaps { x.append(gapPlacemark(g, clock: clock)) }
+                x += gaps
                 x.append("</Folder>")
             }
             x.append("</Folder>")
@@ -165,29 +167,43 @@ enum Exporter {
         return x
     }
 
-    /// The line's points with a vertex added at each photo, in time order. A photo joins the
-    /// stretch of recording it was taken in (the points either side), or the nearer one in time
-    /// when it falls between two stretches.
+    /// The line's points with a vertex added at each photo, in time order. The line breaks where
+    /// the recording was interrupted. When photos were taken meanwhile (say with another phone),
+    /// it breaks at the longest stretch without a point or a photo, so photos taken one after
+    /// the other stay on one line.
     static func lineWithPhotos(_ moving: [TrackPoint], _ markers: [PhotoMarker]) -> [TrackPoint] {
         guard !markers.isEmpty else { return moving }
         let sorted = moving.sorted { $0.time < $1.time }
         var out = sorted
-        for m in markers {
-            let t = m.photo.taken
-            let (before, after) = PhotoPlacer.neighbors(at: t, in: sorted)
-            let segment: Int
-            if let b = before, let a = after {
-                segment = b.segment == a.segment || t.timeIntervalSince(b.time) <= a.time.timeIntervalSince(t) ? b.segment : a.segment
-            } else {
-                segment = (before ?? after)?.segment ?? 0
-            }
-            out.append(TrackPoint(segment: segment, time: t, latitude: m.latitude, longitude: m.longitude))
+        var rest = markers.sorted { $0.photo.taken < $1.photo.taken }[...]
+        /// The photos taken before `end`, oldest first (all that are left if nil).
+        func next(before end: Date?) -> [PhotoMarker] {
+            let n = end.map { e in rest.prefix { $0.photo.taken < e }.count } ?? rest.count
+            defer { rest = rest.dropFirst(n) }
+            return Array(rest.prefix(n))
         }
+        func add(_ photos: some Sequence<PhotoMarker>, _ segment: Int) {
+            for m in photos {
+                out.append(TrackPoint(segment: segment, time: m.photo.taken, latitude: m.latitude, longitude: m.longitude))
+            }
+        }
+        add(next(before: sorted.first?.time), sorted.first?.segment ?? 0)
+        for (a, b) in zip(sorted, sorted.dropFirst()) {
+            let photos = next(before: b.time)
+            guard a.segment != b.segment, !photos.isEmpty else { add(photos, a.segment); continue }
+            let times = [a.time] + photos.map(\.photo.taken) + [b.time]
+            let empty = zip(times, times.dropFirst()).map { $1.timeIntervalSince($0) }
+            let cut = empty.lastIndex(of: empty.max() ?? 0) ?? 0       // the photos before the longest one
+            add(photos.prefix(cut), a.segment)
+            add(photos.dropFirst(cut), b.segment)
+        }
+        add(next(before: nil), sorted.last?.segment ?? 0)
         // Stable: a photo taken at the same second as a point comes after it.
         return out.enumerated().sorted { ($0.element.time, $0.offset) < ($1.element.time, $1.offset) }.map(\.element)
     }
 
-    private static func gapPlacemark(_ g: RecordingLog.Gap, clock: DateFormatter) -> String {
+    private static func gapPlacemark(_ g: RecordingLog.Gap, clock: DateFormatter) -> String? {
+        guard let a = g.before, let b = g.after else { return nil }
         let name = "Gap \(clock.string(from: g.from))–\(clock.string(from: g.to))"
         var s = "<Placemark><name>\(xml(name))</name><description>\(xml(Interruption.describe(g)))</description>"
         s += "<TimeSpan><begin>\(TimeFormats.utc.format(g.from))</begin><end>\(TimeFormats.utc.format(g.to))</end></TimeSpan>"
@@ -197,12 +213,8 @@ enum Exporter {
         if let d = g.distance { data.append(("moved_m", String(Int(d.rounded())))) }
         for (k, v) in data { s += "<Data name=\"\(k)\"><value>\(xml(v))</value></Data>" }
         s += "</ExtendedData>"
-        if let a = g.before, let b = g.after {
-            s += String(format: "<LineString><tessellate>1</tessellate><coordinates>%.7f,%.7f %.7f,%.7f</coordinates></LineString>",
-                        a.longitude, a.latitude, b.longitude, b.latitude)
-        } else if let p = g.before ?? g.after {
-            s += String(format: "<Point><coordinates>%.7f,%.7f</coordinates></Point>", p.longitude, p.latitude)
-        }
+        s += String(format: "<LineString><tessellate>1</tessellate><coordinates>%.7f,%.7f %.7f,%.7f</coordinates></LineString>",
+                    a.longitude, a.latitude, b.longitude, b.latitude)
         return s + "</Placemark>"
     }
 

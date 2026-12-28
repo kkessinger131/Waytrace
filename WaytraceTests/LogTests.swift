@@ -107,6 +107,13 @@ final class RecordingLogTests: XCTestCase {
         XCTAssertTrue(kml.contains("<Data name=\"minutes\"><value>19</value></Data>"))
         XCTAssertNoThrow(try XMLParserCheck.parse(kml))
         XCTAssertFalse(Exporter.kml([ExportTrack(name: "t", points: pts)], title: "t").contains("Gaps"))
+        // Lines only: a gap without a point on both sides isn't in the KML.
+        var h = g
+        h.after = nil
+        let two = Exporter.kml([ExportTrack(name: "t", points: pts, gaps: [h, g])], title: "t")
+        XCTAssertEqual(two, kml)
+        XCTAssertFalse(Exporter.kml([ExportTrack(name: "t", points: pts, gaps: [h])], title: "t").contains("Gaps"))
+        XCTAssertFalse(kml[kml.range(of: "<name>Gaps")!.lowerBound...].contains("<Point>"))
     }
 }
 

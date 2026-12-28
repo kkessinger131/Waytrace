@@ -79,14 +79,13 @@ struct SessionDetailView: View {
     }
 
     private func savePhotos(_ check: PhotoCheck, keepingGone keep: Bool) async {
-        if check.changes(keepingGone: keep) {
-            guard await RecordingKML.write(for: session.url, photos: check.markers(keepingGone: keep)) else {
-                photosMessage = "Couldn't save the KML. The old one is still there."
-                return
-            }
-            Backup.shared.backUp(reason: "photos checked again")
+        let made = await RecordingKML.remake(for: session.url, photos: check.markers(keepingGone: keep))
+        if made == .failed {
+            photosMessage = "Couldn't save the KML. The old one is still there."
+            return
         }
-        photosMessage = check.summary(keepingGone: keep, backedUp: Backup.shared.isSet)
+        if made == .saved { Backup.shared.backUp(reason: "photos checked again") }
+        photosMessage = check.summary(keepingGone: keep, remade: made == .saved, backedUp: Backup.shared.isSet)
             + (PhotoLibrary.currentAccess == .limited ? " Only the photos you've shared with Waytrace were checked." : "")
     }
 

@@ -316,8 +316,12 @@ reach your library later, from a camera or someone else's phone, say. It looks
 for photos and videos taken during the recording, adds the new ones to the KML,
 updates the ones whose place or time you've changed, and backs the KML up again.
 If some of the KML's photos aren't in your library any more, it asks whether to
-keep them. It only runs when you press it, and the road map stays as it is. It
+keep them. A KML from an earlier version of the app is brought up to date at the
+same time. It only runs when you press it, and the road map stays as it is. It
 needs the recording itself, so not one deleted from the phone.
+
+**Photos taken during a gap** (with another phone while yours was off, say) stay on
+one line: the red line breaks at the longest stretch without a point or a photo.
 
 **The recording in progress** is copied too, as a KML of what it has so far:
 every 30 minutes while you're on the move, 10 minutes or more after the last
@@ -372,7 +376,7 @@ refresh restarted it…), the recording picks up again when it can. The gap is
 noted in the recording's log (`<name>.log.json` next to the CSV): when, how long,
 the likely cause, and how far you moved meanwhile. The recording's page lists
 the gaps, exported KML shows each as a yellow line between the points either
-side, and a gap of 10 minutes or more sends a notification when recording
+side (a line only, no point), and a gap of 10 minutes or more sends a notification when recording
 resumes.
 
 The same log keeps each GPS rest and what woke it. The recording's page sums

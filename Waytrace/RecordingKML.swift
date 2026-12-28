@@ -44,14 +44,22 @@ enum RecordingKML {
         return PhotoCheck(inKML: old, found: now.markers, unplaced: now.unplaced.count)
     }
 
-    /// Remakes the KML with exactly these photos. False if the file couldn't be written.
+    enum Remade { case same, saved, failed }
+
+    /// Remakes the KML with exactly these photos, in the time zone it was made in before. That
+    /// also brings one from an earlier version of the app up to date. `same`: nothing to change.
     @MainActor
-    static func write(for recording: URL, photos: [PhotoMarker]) async -> Bool {
+    static func remake(for recording: URL, photos: [PhotoMarker]) async -> Remade {
         busy.insert(recording)
         defer { busy.remove(recording) }
         return await Task.detached(priority: .userInitiated) {
             writing.withLock {
-                save(TrackStore.shared.loadPoints(from: recording), of: recording, note: nil, markers: photos)
+                let old = (try? Data(contentsOf: url(for: recording))).map { String(decoding: $0, as: UTF8.self) }
+                let points = TrackStore.shared.loadPoints(from: recording)
+                guard !points.isEmpty else { return .failed }
+                let new = text(points, of: recording, note: nil, markers: photos,
+                               zone: old.flatMap(PhotoCheck.zone(ofKML:)) ?? .current)
+                return new == old ? .same : save(new, of: recording) ? .saved : .failed
             }
         }.value
     }
@@ -118,14 +126,17 @@ enum RecordingKML {
         if photos, let w = PhotoPlacer.window(points) {
             markers = PhotoPlacer.place(PhotoLibrary.items(from: w.lowerBound, to: w.upperBound), on: points).markers
         }
-        return save(points, of: recording, note: note, markers: markers)
+        return !points.isEmpty && save(text(points, of: recording, note: note, markers: markers), of: recording)
     }
 
-    private nonisolated static func save(_ points: [TrackPoint], of recording: URL, note: String?, markers: [PhotoMarker]) -> Bool {
-        guard !points.isEmpty else { return false }
+    private nonisolated static func text(_ points: [TrackPoint], of recording: URL, note: String?, markers: [PhotoMarker],
+                                         zone: TimeZone = .current) -> String {
         let name = recording.deletingPathExtension().lastPathComponent
         let track = ExportTrack(name: name, points: points, gaps: RecordingLog.load(for: recording).gaps)
-        let text = Exporter.kml([track], title: note.map { "\(name) (\($0))" } ?? name, photos: [markers])
+        return Exporter.kml([track], title: note.map { "\(name) (\($0))" } ?? name, photos: [markers], zone: zone)
+    }
+
+    private nonisolated static func save(_ text: String, of recording: URL) -> Bool {
         do {
             try Data(text.utf8).write(to: url(for: recording), options: .atomic)
             return true

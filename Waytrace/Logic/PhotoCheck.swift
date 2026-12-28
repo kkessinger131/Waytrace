@@ -51,11 +51,12 @@ struct PhotoCheck: Equatable, Sendable {
     }
 
     /// What was done, for the page.
-    func summary(keepingGone keep: Bool, backedUp: Bool) -> String {
+    /// `remade`: the file changed even if the photos didn't, as it was from an earlier version.
+    func summary(keepingGone keep: Bool, remade: Bool, backedUp: Bool) -> String {
         let total = Self.count(markers(keepingGone: keep).count)
         guard changes(keepingGone: keep) else {
             return (found.isEmpty && gone.isEmpty ? "No photos or videos were taken during this recording." : "Nothing new: the KML already has \(total).")
-                + unplacedNote
+                + (remade ? " It was remade in the app's newest layout." + (backedUp ? " It's being backed up." : "") : "") + unplacedNote
         }
         var did: [String] = []
         if new > 0 { did.append("\(new) added") }
@@ -89,6 +90,13 @@ struct PhotoCheck: Equatable, Sendable {
 
     // MARK: - Reading a KML's photos
 
+    /// The time zone (as hours from UTC) a KML's local times are in.
+    static func zone(ofKML text: String) -> TimeZone? {
+        guard let m = text.firstMatch(of: #/<Data name="time_local"><value>[^<]*?(?:Z|([+-])(\d\d):(\d\d))</value>/#) else { return nil }
+        guard let sign = m.1, let h = m.2.flatMap({ Int($0) }), let min = m.3.flatMap({ Int($0) }) else { return TimeZone(secondsFromGMT: 0) }
+        return TimeZone(secondsFromGMT: (sign == "-" ? -1 : 1) * (h * 3600 + min * 60))
+    }
+
     /// The photo markers in a recording's KML, as Exporter.kml writes them: one to a line.
     static func markers(inKML text: String) -> [PhotoMarker] {
         var out: [PhotoMarker] = []
@@ -101,8 +109,10 @@ struct PhotoCheck: Equatable, Sendable {
                   let name = line.firstMatch(of: #/<Data name="file_name"><value>([^<]*)</value>/#)?.1
                     ?? line.firstMatch(of: #/<name>([^<]*)</name>/#)?.1 else { continue }
             let own = style.2 == nil
+            // Written times are cut to the millisecond, so a hair less would come out as the one before.
+            let time = taken.addingTimeInterval(0.0002)
             let file = Exporter.plain(String(name))
-            out.append(PhotoMarker(photo: PhotoInfo(id: "kml:\(file):\(when.1)", fileName: file, taken: taken,
+            out.append(PhotoMarker(photo: PhotoInfo(id: "kml:\(file):\(when.1)", fileName: file, taken: time,
                                                     latitude: own ? lat : nil, longitude: own ? lon : nil, isVideo: style.1 == "Video"),
                                    latitude: lat, longitude: lon, source: own ? .photo : .track(gap: 0)))
         }

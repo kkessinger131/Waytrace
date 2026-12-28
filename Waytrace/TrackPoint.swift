@@ -90,10 +90,10 @@ enum TimeFormats {
                                              timeZone: TimeZone(secondsFromGMT: 0)!)
 
     /// 2026-11-06T08:02:11.123-05:00 (the style Google's location-history.json uses).
-    static func local() -> Date.ISO8601FormatStyle {
+    static func local(_ zone: TimeZone = .current) -> Date.ISO8601FormatStyle {
         Date.ISO8601FormatStyle(timeZoneSeparator: .colon,
                                 includingFractionalSeconds: true,
-                                timeZone: .current)
+                                timeZone: zone)
     }
 }
 
