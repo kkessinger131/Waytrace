@@ -13,6 +13,10 @@ struct SessionDetailView: View {
     @State private var showRoadRun = false
     @State private var roadsMessage: String?
     @State private var startingRoads = false
+    @State private var checkingPhotos = false
+    @State private var photosMessage: String?
+    /// Asks what to do with photos that are only in the KML.
+    @State private var photoCheck: PhotoCheck?
     @ObservedObject private var roads = RoadJobs.shared
 
     private var isActive: Bool { recorder.isRecording && session.name == recorder.sessionName }
@@ -55,6 +59,35 @@ struct SessionDetailView: View {
         } catch {
             roadsMessage = "Couldn't prepare the recording: \(error.localizedDescription)"
         }
+    }
+
+    /// Photos can reach the library after a recording ends (from a camera or another phone).
+    private func checkPhotos() {
+        checkingPhotos = true
+        photosMessage = nil
+        let url = session.url
+        Task {
+            guard await RecordingKML.canSeePhotos(ask: true) else {
+                photosMessage = "Waytrace can't see your photos, so nothing was changed. Allow it in Settings › Privacy & Security › Photos."
+                checkingPhotos = false
+                return
+            }
+            let check = await Task.detached(priority: .userInitiated) { RecordingKML.checkPhotos(url) }.value
+            if check.gone.isEmpty { await savePhotos(check, keepingGone: true) } else { photoCheck = check }
+            checkingPhotos = false
+        }
+    }
+
+    private func savePhotos(_ check: PhotoCheck, keepingGone keep: Bool) async {
+        if check.changes(keepingGone: keep) {
+            guard await RecordingKML.write(for: session.url, photos: check.markers(keepingGone: keep)) else {
+                photosMessage = "Couldn't save the KML. The old one is still there."
+                return
+            }
+            Backup.shared.backUp(reason: "photos checked again")
+        }
+        photosMessage = check.summary(keepingGone: keep, backedUp: Backup.shared.isSet)
+            + (PhotoLibrary.currentAccess == .limited ? " Only the photos you've shared with Waytrace were checked." : "")
     }
 
     var body: some View {
@@ -173,6 +206,9 @@ struct SessionDetailView: View {
                     Text("Map roads traveled matches the recording to the road network and writes the road surface as KML (Roads tab settings for GPS history apply). Files are also in the Files app under On My iPhone › Waytrace.")
                 }
             }
+
+            // The recording in progress gets its photos at STOP.
+            if !isActive { photosSection }
         }
         .navigationTitle(session.startDate?.formatted(date: .abbreviated, time: .shortened) ?? session.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -190,6 +226,23 @@ struct SessionDetailView: View {
             points = read.0
             log = read.1
             loaded = true
+        }
+    }
+
+    private var photosSection: some View {
+        let asking = Binding<Bool>(get: { photoCheck != nil }, set: { if !$0 { photoCheck = nil } })
+        let about = "Adds photos and videos from this recording that reached your library after it ended to its KML, and backs it up again. The road map stays as it is."
+        return Section {
+            Button(action: checkPhotos) {
+                Label(checkingPhotos ? "Checking…" : "Check for photos again", systemImage: "photo.on.rectangle")
+            }
+            .disabled(points.isEmpty || checkingPhotos)
+            .confirmationDialog(photoCheck?.question ?? "", isPresented: asking, titleVisibility: .visible, presenting: photoCheck) { check in
+                Button("Keep") { Task { await savePhotos(check, keepingGone: true) } }
+                Button("Remove", role: .destructive) { Task { await savePhotos(check, keepingGone: false) } }
+            }
+        } footer: {
+            Text(photosMessage ?? about)
         }
     }
 

@@ -6,7 +6,8 @@ import UIKit
 /// file as Export › KML: the line, a marker per point, and the photos and videos taken during
 /// the recording as points on the line. Written when a recording stops (or rolls over at
 /// midnight) once its walking/driving labels are filled in, again whenever the labels are
-/// filled in later, and with "Back up now" for any finished recording that doesn't have one yet.
+/// filled in later or "Check for photos again" finds a change, and with "Back up now" for any
+/// finished recording that doesn't have one yet.
 ///
 /// While recording, `makeInProgress` writes the same file with what there is so far, for the
 /// backup. It's dated just before the recording's CSV, so it always counts as out of date:
@@ -32,6 +33,27 @@ enum RecordingKML {
         defer { busy.remove(recording) }
         let photos = await canSeePhotos(ask: UIApplication.shared.applicationState == .active)
         return await Task.detached(priority: .utility) { make(recording, photos: photos) }.value
+    }
+
+    /// Looks for the photos of a finished recording again (see PhotoCheck). Changes nothing yet.
+    nonisolated static func checkPhotos(_ recording: URL) -> PhotoCheck {
+        let points = TrackStore.shared.loadPoints(from: recording)
+        let old = (try? Data(contentsOf: url(for: recording))).map { PhotoCheck.markers(inKML: String(decoding: $0, as: UTF8.self)) } ?? []
+        guard let w = PhotoPlacer.window(points) else { return PhotoCheck(inKML: old, found: []) }
+        let now = PhotoPlacer.place(PhotoLibrary.items(from: w.lowerBound, to: w.upperBound), on: points)
+        return PhotoCheck(inKML: old, found: now.markers, unplaced: now.unplaced.count)
+    }
+
+    /// Remakes the KML with exactly these photos. False if the file couldn't be written.
+    @MainActor
+    static func write(for recording: URL, photos: [PhotoMarker]) async -> Bool {
+        busy.insert(recording)
+        defer { busy.remove(recording) }
+        return await Task.detached(priority: .userInitiated) {
+            writing.withLock {
+                save(TrackStore.shared.loadPoints(from: recording), of: recording, note: nil, markers: photos)
+            }
+        }.value
     }
 
     /// The finished recordings in `directory` that have no KML yet, or whose KML is older than
@@ -92,13 +114,17 @@ enum RecordingKML {
     }
 
     private nonisolated static func save(_ points: [TrackPoint], of recording: URL, note: String?, photos: Bool) -> Bool {
-        guard !points.isEmpty else { return false }
-        let name = recording.deletingPathExtension().lastPathComponent
-        let track = ExportTrack(name: name, points: points, gaps: RecordingLog.load(for: recording).gaps)
         var markers: [PhotoMarker] = []
         if photos, let w = PhotoPlacer.window(points) {
             markers = PhotoPlacer.place(PhotoLibrary.items(from: w.lowerBound, to: w.upperBound), on: points).markers
         }
+        return save(points, of: recording, note: note, markers: markers)
+    }
+
+    private nonisolated static func save(_ points: [TrackPoint], of recording: URL, note: String?, markers: [PhotoMarker]) -> Bool {
+        guard !points.isEmpty else { return false }
+        let name = recording.deletingPathExtension().lastPathComponent
+        let track = ExportTrack(name: name, points: points, gaps: RecordingLog.load(for: recording).gaps)
         let text = Exporter.kml([track], title: note.map { "\(name) (\($0))" } ?? name, photos: [markers])
         do {
             try Data(text.utf8).write(to: url(for: recording), options: .atomic)

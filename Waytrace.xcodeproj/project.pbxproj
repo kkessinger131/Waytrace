@@ -67,6 +67,7 @@
 				Logic/Cleanup.swift,
 				Logic/DailyPlan.swift,
 				Logic/LiveBackup.swift,
+				Logic/PhotoCheck.swift,
 				Logic/PhotoList.swift,
 				Logic/PhotoPath.swift,
 				Logic/PhotoPlacer.swift,

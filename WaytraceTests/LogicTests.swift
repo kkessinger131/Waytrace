@@ -98,6 +98,67 @@ final class PhotoPlacerTests: XCTestCase {
         XCTAssertFalse(plain.contains("wtPhoto"))
     }
 
+    // MARK: Check for photos again
+
+    /// The markers as they come back out of a KML.
+    private func saved(_ m: [PhotoMarker]) -> [PhotoMarker] {
+        PhotoCheck.markers(inKML: Exporter.kml([ExportTrack(name: "walk", points: walk)], title: "walk", photos: [m]))
+    }
+
+    func testPhotosReadBackFromAKML() throws {
+        var film = photo(200, "IMG_0003.MOV", lat: 38.93, lon: -77.03)
+        film.isVideo = true
+        let m = PhotoPlacer.place([photo(90, "IMG_0001.HEIC", lat: 38.95, lon: -77.01), photo(150, "A & <b> \"c\".JPG"), film], on: walk).markers
+        let back = saved(m)
+        XCTAssertEqual(back.map(\.photo.fileName), ["IMG_0001.HEIC", "A & <b> \"c\".JPG", "IMG_0003.MOV"])
+        XCTAssertEqual(back.map(\.photo.isVideo), [false, false, true])
+        XCTAssertEqual(back.map(\.source), [.photo, .track(gap: 0), .photo])
+        XCTAssertEqual(back[0].latitude, 38.95)
+        XCTAssertEqual(back[0].longitude, -77.01)
+        XCTAssertEqual(back[0].photo.taken.timeIntervalSince(m[0].photo.taken), 0, accuracy: 0.002)
+        XCTAssertEqual(saved(back).map(\.latitude), back.map(\.latitude), "and survive another round")
+        XCTAssertEqual(saved([]), [], "points aren't photos")
+        XCTAssertFalse(PhotoCheck(inKML: back, found: m).changes(keepingGone: false), "nothing changed")
+    }
+
+    func testNewPhotosAreAdded() {
+        let one = photo(90, "IMG_0001.HEIC", lat: 38.95, lon: -77.01), late = photo(150, "DSC_0042.JPG")
+        let c = PhotoCheck(inKML: saved(PhotoPlacer.place([one], on: walk).markers), found: PhotoPlacer.place([one, late], on: walk).markers)
+        XCTAssertEqual([c.new, c.changed, c.gone.count], [1, 0, 0])
+        XCTAssertTrue(c.changes(keepingGone: true))
+        XCTAssertEqual(c.summary(keepingGone: true, backedUp: true), "The KML now has 2 photos and videos: 1 added. It's being backed up.")
+        let same = PhotoCheck(inKML: saved(c.found), found: c.found)
+        XCTAssertFalse(same.changes(keepingGone: true))
+        XCTAssertEqual(same.summary(keepingGone: true, backedUp: true), "Nothing new: the KML already has 2 photos and videos.")
+        XCTAssertEqual(PhotoCheck(inKML: [], found: [], unplaced: 1).summary(keepingGone: true, backedUp: false),
+                       "No photos or videos were taken during this recording. 1 without a location couldn't be placed on the recording.")
+    }
+
+    func testPhotosGoneFromTheLibraryStayUnlessYouSaySo() {
+        let one = photo(90, "IMG_0001.HEIC", lat: 38.95, lon: -77.01), two = photo(150, "IMG_0002.HEIC", lat: 38.96, lon: -77.01)
+        let new = photo(100, "DSC_0042.JPG")
+        let c = PhotoCheck(inKML: saved(PhotoPlacer.place([one, two], on: walk).markers), found: PhotoPlacer.place([two, new], on: walk).markers)
+        XCTAssertEqual(c.gone.map(\.photo.fileName), ["IMG_0001.HEIC"])
+        XCTAssertEqual(c.new, 1)
+        XCTAssertEqual(c.markers(keepingGone: true).map(\.photo.fileName), ["IMG_0001.HEIC", "DSC_0042.JPG", "IMG_0002.HEIC"], "in time order")
+        XCTAssertEqual(c.markers(keepingGone: false).map(\.photo.fileName), ["DSC_0042.JPG", "IMG_0002.HEIC"])
+        XCTAssertTrue(c.question.hasPrefix("Waytrace can't find 1 photo "))
+        XCTAssertEqual(c.summary(keepingGone: false, backedUp: false), "The KML now has 2 photos and videos: 1 added, 1 removed.")
+        let all = PhotoCheck(inKML: saved([c.gone[0]]), found: [])
+        XCTAssertFalse(all.changes(keepingGone: true), "every photo cleared off the phone: nothing is lost")
+        XCTAssertTrue(all.changes(keepingGone: false))
+    }
+
+    func testEditedPhotosAreUpdated() {
+        let a = photo(90, "IMG_0001.HEIC"), b = photo(150, "IMG_0002.HEIC", lat: 38.96, lon: -77.01), k = photo(160, "IMG_0003.HEIC")
+        let old = saved(PhotoPlacer.place([a, b, k], on: walk).markers)
+        // A location was added to the first, and the second's time was corrected.
+        let now = PhotoPlacer.place([photo(90, "IMG_0001.HEIC", lat: 38.97, lon: -77.02), photo(300, "IMG_0002.HEIC", lat: 38.96, lon: -77.01), k], on: walk).markers
+        let c = PhotoCheck(inKML: old, found: now)
+        XCTAssertEqual([c.new, c.changed, c.gone.count], [0, 2, 0])
+        XCTAssertEqual(c.summary(keepingGone: true, backedUp: false), "The KML now has 3 photos and videos: 2 updated.")
+    }
+
     func testPhotoVertexJoinsTheNearerStretch() {
         let pts = [pt(0, 38.9, -77.0, seg: 0), pt(60, 38.901, -77.0, seg: 0), pt(600, 38.95, -77.0, seg: 1)]
         let m = { (s: TimeInterval) in PhotoMarker(photo: photo(s, "IMG"), latitude: 1, longitude: 2, source: .photo) }

@@ -311,6 +311,14 @@ the walking/driving labels are filled in, and made again if you fill the
 labels in later. **Back up now** also makes one for any finished recording
 that doesn't have one, or whose KML is older than the recording.
 
+**Check for photos again**, on a finished recording's page, is for photos that
+reach your library later, from a camera or someone else's phone, say. It looks
+for photos and videos taken during the recording, adds the new ones to the KML,
+updates the ones whose place or time you've changed, and backs the KML up again.
+If some of the KML's photos aren't in your library any more, it asks whether to
+keep them. It only runs when you press it, and the road map stays as it is. It
+needs the recording itself, so not one deleted from the phone.
+
 **The recording in progress** is copied too, as a KML of what it has so far:
 every 30 minutes while you're on the move, 10 minutes or more after the last
 copy once the GPS is resting (you've stopped somewhere), soon after Waytrace
@@ -589,6 +597,7 @@ stay in step.
 | `Backup.swift` | Copies to the iCloud Drive folder, and deletes backed-up recordings from the phone |
 | `Notifier.swift` | Every notification: runs, signing expiry, recording and backup trouble, flights |
 | `RunKeepAlive.swift` | Keeps a Road to KML run alive in the background |
+| `Logic/PhotoCheck.swift` | Check for photos again: compares the photos in a recording's KML with the library |
 | `Logic/PhotoList.swift` | The photo list a GPS history run reads (`--photos`) |
 | `PhotoLibrary.swift` | Reads photo times and places for the KML, the daily road map and the Photos tab |
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
