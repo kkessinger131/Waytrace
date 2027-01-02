@@ -285,7 +285,7 @@ struct SessionDetailView: View {
         } header: {
             Text("Battery")
         } footer: {
-            Text("From the phone's battery level, which counts everything else the phone did too and moves in steps, so short stretches are rough. Time on the charger is left out. Shaded: the GPS was resting, or had no signal and only looked for one now and then (counted as resting in the rates).")
+            Text("Shaded: the GPS was resting or had no signal and only looked for one intermittently (counted as resting in the rates).")
         }
     }
 

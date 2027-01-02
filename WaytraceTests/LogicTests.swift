@@ -327,11 +327,11 @@ final class RunSummaryTests: XCTestCase {
         XCTAssertTrue(off.body.hasSuffix("Problems: a train ride doesn't fit any track on the map."), off.body)
     }
 
-    func testBatchWithFailures() {
-        let t = RunSummary.make(label: "Batch: 3 rows", outcome: .failed, error: "ERROR: State not recognised: 'Atlantis'.",
-                                log: ["  Row 2    OK      ...", "", "  2 succeeded, 1 failed."], outputs: ["a.kml", "c.kml"])
+    func testFailed() {
+        let t = RunSummary.make(label: "Road: x", outcome: .failed, error: "ERROR: State not recognised: 'Atlantis'.",
+                                log: ["  WARNING: couldn't look this flight up: no"], outputs: ["a.kml", "c.kml"])
         XCTAssertEqual(t.title, "Road to KML failed")
-        XCTAssertEqual(t.body, "Batch: 3 rows\nState not recognised: 'Atlantis'.\nSaved 2 KML files.\nAlso: 1 of 3 batch rows failed.")
+        XCTAssertEqual(t.body, "Road: x\nState not recognised: 'Atlantis'.\nSaved 2 KML files.\nAlso: a flight couldn't be looked up.")
     }
 
     func testCancelled() {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// The notification text for a finished Road to KML run: what it made, and anything that
-/// went wrong along the way (a failed run, failed batch rows, trips that couldn't be matched,
+/// went wrong along the way (a failed run, trips that couldn't be matched,
 /// gaps), read from the run's own log.
 enum RunSummary {
     enum Outcome: Sendable { case done, failed, cancelled }
@@ -14,12 +14,9 @@ enum RunSummary {
 
     static func make(label: String, outcome: Outcome, error: String?, log: [String], outputs: [String]) -> Text {
         var problems: [String] = []
-        var batch: (ok: Int, failed: Int)?
         for line in log {
             let t = line.trimmingCharacters(in: .whitespaces)
-            if let m = t.firstMatch(of: #/^(\d+) succeeded, (\d+) failed\./#), let ok = Int(m.1), let bad = Int(m.2) {
-                batch = (ok, bad)
-            } else if let m = t.firstMatch(of: #/WARNING: (\d+) trip\(s\) couldn't be matched/#) {
+            if let m = t.firstMatch(of: #/WARNING: (\d+) trip\(s\) couldn't be matched/#) {
                 problems.append("\(m.1) trip(s) couldn't be matched to a road")
             } else if let m = t.firstMatch(of: #/Note: (\d+) gap\(s\) where a trip couldn't be followed/#) {
                 problems.append("\(m.1) gap(s) left out")
@@ -43,7 +40,6 @@ enum RunSummary {
                 problems.append("some TIGER/Line data couldn't be downloaded")
             }
         }
-        if let b = batch, b.failed > 0 { problems.insert("\(b.failed) of \(b.ok + b.failed) batch rows failed", at: 0) }
 
         let files = outputs.map { ($0 as NSString).lastPathComponent }
         let made = files.isEmpty ? "" : files.count == 1 ? "Saved \(files[0])." : "Saved \(files.count) KML files."

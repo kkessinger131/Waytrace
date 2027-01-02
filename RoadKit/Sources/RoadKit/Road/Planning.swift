@@ -261,6 +261,21 @@ extension RoadToKML {
         return Planning.lookupCounty(county, abbr, allowPartial: allowPartial)
     }
 
+    /// For reading states and counties only; it never goes online.
+    private static let planner: RoadToKML = {
+        let none = FileManager.default.temporaryDirectory
+        let e = RoadToKML(services: .live(http: HTTPClient()), outputDirectory: none, mirrorStatsPath: none.appendingPathComponent("none"))
+        e.fipsReminderShown = true
+        return e
+    }()
+
+    /// needs_county (road_to_kml_ui.py): does one of these states still need a county for
+    /// TIGER/Line data? DC never does. False while a name is unknown, such as half typed.
+    public static func needsCounty(states: String, counties: String) -> Bool {
+        guard let areas = try? planner.planSearchAreas(planner.parseStates(states), counties) else { return false }
+        return areas.contains { $0.fips == nil && $0.county == nil }
+    }
+
     static let qualifiedCountyRe = Re.compile("^(.*?)\\s*\\(([^)]*)\\)\\s*$", .dotMatchesLineSeparators)
 
     /// _plan_search_areas: --state and --county -> the areas to search.

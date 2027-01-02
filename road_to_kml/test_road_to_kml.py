@@ -2795,7 +2795,7 @@ class UIServerTests(unittest.TestCase):
         code, d = self.j("/api/run", {"argv": ["--road", "x", "--source", "bing"]})
         self.assertEqual(code, 400)
 
-    def test_run_upload_batch_and_files(self):
+    def test_run_upload_and_files(self):
         code, job = self.j("/api/run", {"argv": ["--road", "Cathedral Ave NW", "--state", "DC",
                                                  "--source", "osm", "--no-outlines"], "label": "t"})
         self.assertEqual(code, 200, job)
@@ -2816,13 +2816,17 @@ class UIServerTests(unittest.TestCase):
                           headers={"Content-Type": "application/octet-stream"})
         self.assertEqual(code, 200, up)
         self.assertTrue(os.path.exists(up["path"]))
-        csv_text = ("road,state,track,date,output\n"
-                    f"Cathedral Ave NW,DC,,,a.kml\n,,{up['path']},2026-10-30,b.kml\n")
-        code, job = self.j("/api/batch", {"csv": csv_text, "argv": ["--no-outlines"]})
+        code, job = self.j("/api/run", {"argv": ["--track", up["path"], "--date", "2026-10-30", "--no-outlines", "--output", "b.kml"]})
         self.assertEqual(code, 200, job)
         done = self.wait(job["id"])
         self.assertEqual(done["status"], "done", "\n".join(done["lines"]))
-        self.assertEqual(sorted(o["name"] for o in done["outputs"]), ["a.kml", "b.kml"])
+        self.assertEqual([o["name"] for o in done["outputs"]], ["b.kml"])
+
+    def test_needs_county(self):
+        for states, counties, need in (("DC", "", False), ("MD", "", True), ("MD", "Montgomery County", False), ("MD, DC", "", True),
+                                       ("MD, VA", "Montgomery County (MD)", True), ("MD, VA", "Montgomery County (MD), Fairfax County", False),
+                                       ("", "", False), ("Mary", "", False), ("Maryland, DC", "Howard", False)):
+            self.assertEqual(self.j("/api/needs-county", {"state": states, "county": counties}), (200, {"needed": need}), (states, counties))
 
     def test_settings(self):
         other = os.path.join(self.tmp, "elsewhere")

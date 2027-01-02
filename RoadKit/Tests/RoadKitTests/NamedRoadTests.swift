@@ -39,6 +39,15 @@ final class PlanningTests: EngineTestCase {
         XCTAssertEqual(try engine.parseStates("texas, Calif., N.Y., Penn, D.C.").map(\.abbr), ["tx", "ca", "ny", "pa", "dc"])
     }
 
+    /// (test_needs_county)
+    func testNeedsCounty() {
+        for (states, counties, need) in [("DC", "", false), ("MD", "", true), ("MD", "Montgomery County", false), ("MD, DC", "", true),
+                                         ("MD, VA", "Montgomery County (MD)", true), ("MD, VA", "Montgomery County (MD), Fairfax County", false),
+                                         ("", "", false), ("Mary", "", false), ("Maryland, DC", "Howard", false)] {
+            XCTAssertEqual(RoadToKML.needsCounty(states: states, counties: counties), need, "\(states) | \(counties)")
+        }
+    }
+
     func testCounties() {
         for (name, st, want) in [("Prince Georges County", "md", "24033"), ("St. Mary's", "md", "24037"),
                                  ("Saint Louis City", "mo", "29510"), ("Fairfax", "va", "51059"),

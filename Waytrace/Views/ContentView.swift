@@ -47,7 +47,7 @@ struct ContentView: View {
 
                 Section("Recordings") {
                     if sessions.isEmpty {
-                        Text("Nothing recorded yet. Press RECORD to start.")
+                        Text("No recordings yet. Tap RECORD to start.")
                             .foregroundStyle(.secondary)
                     }
                     ForEach(sessions) { session in
@@ -75,7 +75,7 @@ struct ContentView: View {
                             Button("Delete", role: .destructive) { delete(session) }
                             Button("Cancel", role: .cancel) { pendingDelete = nil }
                         } message: {
-                            Text("Its points are removed from this iPhone. Files you've already exported or made with Road to KML aren't affected. This can't be undone.")
+                            Text("It is removed from this device. Files already exported or made with Road to KML aren't affected. This can't be undone.")
                         }
                     }
                 }

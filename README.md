@@ -441,11 +441,14 @@ The **Roads** tab is road_to_kml.py and its browser interface, ported to Swift
 (Overpass, with the same mirror list, retries and mirror tally), TIGER/Line
 county downloads including alternate names, aliases, intersection fill and
 trimming, ramps, pavement outlines, `--from`/`--to` stretches, GPS-history map
-matching and batches. It needs a network connection for the map data.
+matching. It needs a network connection for the map data.
 
-- **GPS history**, **Flight**, **Road**, **OSM way** and **Batch** are the same forms, in the
-  same order, as the browser UI, with the same options. The pin buttons pick a `--from`/`--to`
-  point on a map.
+- **GPS history**, **Flight** and **Road** are the same forms, in the same order, as the browser
+  UI, with the same options. **Road** finds a road by its name, or as one OpenStreetMap way from
+  a link or a file (**Find the road by**). The pin buttons pick a `--from`/`--to` point on a map.
+  The data sources say "Needs counties" only while a state you entered is missing one.
+- Running a list of roads from a CSV (`--batch`) is for road_to_kml.py on a computer. It was a
+  tab here too, until it was taken out as never used.
 - **GPS history** takes Waytrace recordings (**Add a recording**) and any file
   the script reads: Timeline.json / location-history.json, Takeout
   Records.json and Semantic Location History, GPX, KML, GeoJSON.
@@ -555,8 +558,7 @@ matching and batches. It needs a network connection for the map data.
   KML. **Output files** lists every KML written, to show on the map, share or
   delete.
 - **Same run from a terminal** shows the matching `python road_to_kml.py ...`
-  command, so a run can be repeated on the computer. Batches save and open as
-  the same CSV files the script reads.
+  command, so a run can be repeated on the computer.
 - **Settings** has the FlightAware key, the Overpass server override and the mirror tally.
 - **Nothing is overwritten.** If the output file already exists in the
   folder, `_2`, `_3`… is added and the log says so, as in road_to_kml.py.
@@ -619,7 +621,7 @@ stay in step.
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
 | `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings, which flight you took (`FlightAnswer`). No screen has a button in its top right corner, which the owner's iPhone can't show: toolbar buttons go at the top left, **Save**, **Use point**, **Copy log** and **Cancel run** at the bottom, and a map's own buttons at its bottom right (`ScreenButtons.swift`) |
-| `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), their logs (`RunLogs`), flights not saved yet (`FlightReminders`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
+| `Roads/` | The Roads tab: forms (`RoadForms`), runs and output files (`RoadJobs`), their logs (`RunLogs`), flights not saved yet (`FlightReminders`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
 | `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_trains.py (`Tracks/Trains.swift`), road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid, made-up subway line and offline fakes; the cross-check and alias parity tests |
 | `WaytraceTests/` | The app's tests (run on a simulator) |

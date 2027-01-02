@@ -238,7 +238,7 @@ final class RoadJobs: ObservableObject {
     var isRunning: Bool { current?.status == .running }
 
     /// A path for the command line: relative to the output folder when it's inside it
-    /// (the app's folder moves when iOS updates the app, so saved batches keep working).
+    /// (the app's folder moves when iOS updates the app, so saved forms keep working).
     func argPath(_ url: URL) -> String {
         let base = outputDirectory.standardizedFileURL.path + "/"
         let p = url.standardizedFileURL.path
@@ -300,11 +300,11 @@ final class RoadJobs: ObservableObject {
         return url
     }
 
-    /// Writes the photo lists (Inputs/photos_<dates>.csv) that argv or batch rows name, from
+    /// Writes the photo lists (Inputs/photos_<dates>.csv) that argv names, from
     /// the photo library, just before a run. Without access to the photos the lists are left
     /// empty, and the note to show is returned.
     /// `window`: only the photos taken then, whatever dates the lists are named for.
-    func preparePhotoLists(argv: [String], rows: [[String: String]] = [], window only: ClosedRange<Date>? = nil, ask: Bool) async -> String? {
+    func preparePhotoLists(argv: [String], window only: ClosedRange<Date>? = nil, ask: Bool) async -> String? {
         var specs: [String: String] = [:]
         var i = 0
         while i < argv.count {
@@ -313,12 +313,6 @@ final class RoadJobs: ObservableObject {
             while i < argv.count && !argv[i].hasPrefix("--") {
                 if let s = PhotoList.dateSpec(of: argv[i]) { specs[argv[i]] = s }
                 i += 1
-            }
-        }
-        for r in rows {
-            for p in (r["photos"] ?? "").split(separator: ";") {
-                let path = p.trimmingCharacters(in: .whitespaces)
-                if let s = PhotoList.dateSpec(of: path) { specs[path] = s }
             }
         }
         guard !specs.isEmpty else { return nil }
@@ -341,10 +335,10 @@ final class RoadJobs: ObservableObject {
 
     /// Makes the photo lists a run reads, then starts it: every run that can have --photos
     /// starts here. The job is nil if one is already running; the note is about the photos.
-    func start(_ argv: [String], rows: [[String: String]] = [], photosIn window: ClosedRange<Date>? = nil, label: String,
+    func start(_ argv: [String], photosIn window: ClosedRange<Date>? = nil, label: String,
                automatic: Bool = false, quiet: RoadJob.Quiet = .no, onFinish: (@MainActor (RoadJob) -> Void)? = nil) async -> (job: RoadJob?, note: String?) {
         if isRunning { return (nil, nil) }
-        let note = await preparePhotoLists(argv: argv, rows: rows, window: window, ask: !automatic)
+        let note = await preparePhotoLists(argv: argv, window: window, ask: !automatic)
         let job = run(argv, label: label, automatic: automatic, onFinish: onFinish)
         job?.quiet = quiet
         return (job, note)

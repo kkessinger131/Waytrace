@@ -3,8 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 import RoadKit
 
-/// The Road to KML tab: the same forms as road_to_kml_ui.html (GPS history, Flight, Road,
-/// OSM way, Batch), the command-line preview, and runs with a live log and map.
+/// The Road to KML tab: the same forms as road_to_kml_ui.html (GPS history, Flight, Road), the
+/// command-line preview, and runs with a live log and map.
 struct RoadsView: View {
     @ObservedObject private var forms = RoadFormStore.shared
     @ObservedObject private var jobs = RoadJobs.shared
@@ -19,9 +19,8 @@ struct RoadsView: View {
     @State private var picking: PickTarget?
     @State private var importKind: ImportKind = .track
     @State private var showImporter = false
-    @State private var confirmClear = false
 
-    enum ImportKind { case track, xml, csv }
+    enum ImportKind { case track, xml }
 
     struct PickTarget: Identifiable {
         let id = UUID()
@@ -35,7 +34,7 @@ struct RoadsView: View {
                 Section {
                     Picker("What to map", selection: $forms.mode) {
                         ForEach(RoadMode.allCases) { m in
-                            Text(m == .batch && !forms.batch.isEmpty ? "Batch (\(forms.batch.count))" : m.title).tag(m)
+                            Text(m.title).tag(m)
                         }
                     }
                     .pickerStyle(.segmented)
@@ -46,13 +45,21 @@ struct RoadsView: View {
                 }
 
                 switch forms.mode {
-                case .road: RoadSections(form: $forms.road, bad: bad, pick: pick)
+                case .road:
+                    Section("Find the road by") {
+                        Picker("Find the road by", selection: $forms.roadBy) {
+                            ForEach(RoadBy.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    if forms.way {
+                        XMLSections(form: $forms.xml, bad: bad, pick: pick, chooseFile: { importKind = .xml; showImporter = true })
+                    } else {
+                        RoadSections(form: $forms.road, bad: bad, pick: pick)
+                    }
                 case .track: TrackSections(form: $forms.track, bad: bad, addFiles: { importKind = .track; showImporter = true })
                 case .flight: FlightSections(form: $forms.flight, bad: bad, hasKey: jobs.hasFlightKey,
                                              openSettings: { showSettings = true })
-                case .xml: XMLSections(form: $forms.xml, bad: bad, pick: pick, chooseFile: { importKind = .xml; showImporter = true })
-                case .batch: BatchSections(forms: forms, openCSV: { importKind = .csv; showImporter = true },
-                                           saveCSV: saveCSVFile(), confirmClear: $confirmClear, message: setMessage)
                 }
 
                 actions
@@ -69,7 +76,7 @@ struct RoadsView: View {
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                     Button {
-                        UIPasteboard.general.string = forms.command.components(separatedBy: "\n\n")[0]
+                        UIPasteboard.general.string = forms.command
                         setMessage("Copied the command.", ok: true)
                     } label: {
                         Label("Copy command", systemImage: "doc.on.doc")
@@ -97,6 +104,7 @@ struct RoadsView: View {
                 }
             }
             .onChange(of: forms.mode) { _, _ in clearMessage() }
+            .onChange(of: forms.way) { _, _ in clearMessage() }
             .sheet(isPresented: $showRun) {
                 if let job = jobs.current {
                     RunView(job: job).id(job.id)
@@ -108,12 +116,12 @@ struct RoadsView: View {
                 }
             }
             .sheet(isPresented: $showAliases) {
-                AliasSheet(road: aliasRoad, state: aliasState, county: forms.mode == .road ? forms.road.county : "")
+                AliasSheet(road: aliasRoad, state: aliasState, county: forms.way ? "" : forms.road.county)
             }
             .sheet(isPresented: $showFiles) { OutputFilesView() }
             .sheet(isPresented: $showSettings) { RoadSettingsView() }
             .sheet(item: $picking) { t in PointPicker(title: t.title, text: t.text) }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: importTypes,
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item],
                           allowsMultipleSelection: importKind == .track) { result in
                 imported(result)
             }
@@ -122,20 +130,19 @@ struct RoadsView: View {
 
     private var lede: String {
         switch forms.mode {
+        case .road where forms.way: return "Map one specific OpenStreetMap way or relation straight from the OSM API or a saved .osm/.xml file, skipping the name search."
         case .road: return "Map the surface of a named road. Abbreviations and route numbers are matched automatically, so \"Cathedral Ave NW\" also finds \"Cathedral Avenue Northwest\"."
         case .track: return "Map the roads you actually traveled, from your recordings, a Google Maps Timeline export or a GPS track. Each trip is matched to the road network, ramps and turns included."
         case .flight: return "Save the path of a flight you took, by its number, from FlightAware. Flights go back 10 days. In GPS history, Find my flights works out which ones they were for you."
-        case .xml: return "Map one specific OpenStreetMap way or relation straight from the OSM API or a saved .osm/.xml file, skipping the name search."
-        case .batch: return "A list of runs done one after another. Add rows from the other tabs, or open a CSV. A row that fails doesn't stop the rest."
         }
     }
 
-    private var aliasRoad: String { forms.mode == .xml ? forms.xml.road : forms.road.road }
-    private var aliasState: String { forms.mode == .xml ? forms.xml.state : forms.road.state }
+    private var aliasRoad: String { forms.way ? forms.xml.road : forms.road.road }
+    private var aliasState: String { forms.way ? forms.xml.state : forms.road.state }
 
     @ViewBuilder private var actions: some View {
         Section {
-            if forms.mode == .road || forms.mode == .xml {
+            if forms.mode == .road {
                 Button {
                     if aliasRoad.trimmingCharacters(in: .whitespaces).isEmpty {
                         bad = ["road"]
@@ -144,21 +151,6 @@ struct RoadsView: View {
                         showAliases = true
                     }
                 } label: { Label("Show aliases", systemImage: "text.magnifyingglass") }
-            }
-            if forms.mode != .batch {
-                Button(action: addToBatch) {
-                    if let e = forms.editing, e.mode == forms.mode {
-                        Label("Update row \(e.index + 1)", systemImage: "square.and.pencil")
-                    } else {
-                        Label("Add to batch", systemImage: "text.badge.plus")
-                    }
-                }
-                if let e = forms.editing, e.mode == forms.mode {
-                    Button("Stop editing row \(e.index + 1)", role: .cancel) {
-                        forms.editing = nil
-                        clearMessage()
-                    }
-                }
             }
             if forms.mode == .track {
                 Button { run(lineOnly: true) } label: {
@@ -169,7 +161,7 @@ struct RoadsView: View {
             Button { run() } label: {
                 HStack {
                     Spacer()
-                    Text(jobs.isRunning ? "Running…" : forms.mode == .batch ? "Run batch" : "Run")
+                    Text(jobs.isRunning ? "Running…" : "Run")
                         .font(.headline)
                     Spacer()
                 }
@@ -192,66 +184,36 @@ struct RoadsView: View {
         bad = []
     }
 
-    private func check(_ m: RoadMode) -> [String]? {
-        let (argv, problems) = forms.build(m)
+    private func check() -> [String]? {
+        let (argv, problems) = forms.build()
         bad = Set(problems.map(\.field))
         if !problems.isEmpty {
             setMessage(problems.map(\.message).joined(separator: " "))
             return nil
         }
-        if m != .batch, let err = RoadToKML.validate(argv) {
+        if let err = RoadToKML.validate(argv) {
             setMessage(err)
             return nil
         }
         return argv
     }
 
-    private func addToBatch() {
-        guard check(forms.mode) != nil else { return }
-        setMessage(forms.addToBatch(forms.mode), ok: true)
-    }
-
     private func run(lineOnly: Bool = false) {
         guard !jobs.isRunning else { setMessage("A run is already in progress."); return }
-        let m = forms.mode
-        guard var argv = check(m) else { return }
+        guard var argv = check() else { return }
         if lineOnly { argv = argv.filter { $0 != "--line" } + ["--line-only"] }
         let label: String
-        switch m {
-        case .road: label = "Road: \(forms.road.road)"
+        switch forms.mode {
+        case .road: label = forms.way ? "OSM way" : "Road: \(forms.road.road)"
         case .track: label = lineOnly ? "GPS history line" : "GPS history"
         case .flight: label = "Flight \(forms.flight.number.trimmingCharacters(in: .whitespaces).uppercased())"
-        case .xml: label = "OSM way"
-        case .batch:
-            let url = jobs.inputsDirectory.appendingPathComponent("batch.csv")
-            do { try BatchRows.csv(forms.batch).write(to: url, atomically: true, encoding: .utf8) } catch {
-                setMessage("Couldn't write the batch file: \(error.localizedDescription)")
-                return
-            }
-            argv = ["--batch", jobs.argPath(url)] + argv
-            label = "Batch of \(forms.batch.count)"
         }
         clearMessage()
-        let rows = m == .batch ? forms.batch : []
         Task {
             // The photo lists the run reads (--photos) come from the library, for its dates.
-            let started = await jobs.start(argv, rows: rows, label: label)
+            let started = await jobs.start(argv, label: label)
             if started.job != nil { showRun = true }
             if let note = started.note { setMessage(note) }
-        }
-    }
-
-    private func saveCSVFile() -> URL? {
-        guard !forms.batch.isEmpty else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("trips.csv")
-        try? BatchRows.csv(forms.batch).write(to: url, atomically: true, encoding: .utf8)
-        return url
-    }
-
-    private var importTypes: [UTType] {
-        switch importKind {
-        case .csv: return [.commaSeparatedText, .plainText, .text]
-        default: return [.item]
         }
     }
 
@@ -283,18 +245,6 @@ struct RoadsView: View {
             } catch {
                 setMessage("Couldn't copy \(u.lastPathComponent): \(error.localizedDescription)")
             }
-        case .csv:
-            guard let u = urls.first else { return }
-            let scoped = u.startAccessingSecurityScopedResource()
-            defer { if scoped { u.stopAccessingSecurityScopedResource() } }
-            guard let text = try? String(contentsOf: u, encoding: .utf8) else {
-                setMessage("Couldn't read \(u.lastPathComponent).")
-                return
-            }
-            let rows = BatchRows.parse(text)
-            if rows.isEmpty { setMessage("\(u.lastPathComponent) has no rows."); return }
-            forms.batch += rows
-            setMessage("Added \(rows.count) row(s) from \(u.lastPathComponent).", ok: true)
         }
     }
 }
@@ -331,6 +281,7 @@ struct FormField: View {
 struct SourceSection: View {
     @Binding var source: SourceChoice
     let track: Bool
+    var needsCounty = false
 
     var body: some View {
         Section("Data source") {
@@ -338,7 +289,7 @@ struct SourceSection: View {
                 ForEach(SourceChoice.allCases) { s in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(s.title)
-                        if let d = s.detail(track: track) {
+                        if let d = s.detail(track: track, needsCounty: needsCounty) {
                             Text(d).font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -444,7 +395,7 @@ struct RoadSections: View {
             Text("Leave both empty for the whole road. Each end is a cross street or a latitude,longitude point; the pin button picks a point on the map.")
         }
 
-        SourceSection(source: $form.source, track: false)
+        SourceSection(source: $form.source, track: false, needsCounty: RoadToKML.needsCounty(states: form.state, counties: form.county))
 
         Section {
             Toggle("Fill intersections", isOn: $form.junctions)
@@ -544,7 +495,7 @@ struct TrackSections: View {
         } header: {
             Text("Flights")
         } footer: {
-            Text("A hop between two airports is looked up on FlightAware, and the flight's path is saved as its own KML, such as IAH-DCA UAL2311 20250604.kml. Needs a FlightAware key (gear button) and goes back 10 days. If more than one flight fits, you pick.")
+            Text("A hop between two airports is looked up on FlightAware, and the flight's path is saved as its own KML. Needs a FlightAware key (enter in settings) and goes back 10 days. If more than one flight fits, you pick.")
         }
 
         Section {
@@ -688,7 +639,7 @@ struct FlightSections: View {
     }
 }
 
-// MARK: - OSM way
+// MARK: - Road, as one OpenStreetMap way
 
 struct XMLSections: View {
     @Binding var form: XMLForm
@@ -698,11 +649,6 @@ struct XMLSections: View {
 
     var body: some View {
         Section {
-            Picker("From", selection: $form.kind) {
-                Text("OpenStreetMap link").tag(XMLForm.Kind.url)
-                Text("File").tag(XMLForm.Kind.file)
-            }
-            .pickerStyle(.segmented)
             if form.kind == .url {
                 FormField(title: "Link", text: $form.url, prompt: "https://www.openstreetmap.org/way/12188784",
                           invalid: bad.contains("url"), keyboard: .URL, capitalization: .never)
@@ -731,82 +677,5 @@ struct XMLSections: View {
         }
 
         ShapeSection(shape: $form.shape, bad: bad)
-    }
-}
-
-// MARK: - Batch
-
-struct BatchSections: View {
-    @ObservedObject var forms: RoadFormStore
-    let openCSV: () -> Void
-    let saveCSV: URL?
-    @Binding var confirmClear: Bool
-    let message: (String, Bool) -> Void
-
-    var body: some View {
-        Section {
-            if forms.batch.isEmpty {
-                Text("No rows yet. Fill in the GPS history, Flight, Road or OSM way tab and choose Add to batch, or open a CSV.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(Array(forms.batch.enumerated()), id: \.offset) { i, r in
-                let s = BatchRows.summary(r)
-                Button {
-                    forms.edit(i)
-                    message("Editing batch row \(i + 1). Change what you need, then choose Update row \(i + 1).", true)
-                } label: {
-                    HStack(alignment: .top) {
-                        Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 24, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(s.what).fontWeight(.semibold)
-                            Text(s.kind).font(.caption).foregroundStyle(.secondary)
-                            if !s.whereText.isEmpty { Text(s.whereText).font(.caption) }
-                        }
-                        Spacer()
-                        if let e = forms.editing, e.index == i { Image(systemName: "pencil").foregroundStyle(Color.roadMarking) }
-                    }
-                }
-                .foregroundStyle(.primary)
-            }
-            .onDelete { idx in
-                forms.batch.remove(atOffsets: idx)
-                forms.editing = nil
-            }
-            .onMove { from, to in
-                forms.batch.move(fromOffsets: from, toOffset: to)
-                forms.editing = nil
-            }
-        } header: {
-            Text("Rows")
-        } footer: {
-            if !forms.batch.isEmpty { Text("Tap a row to edit it in its tab; swipe to remove.") }
-        }
-
-        Section {
-            Button(action: openCSV) { Label("Open CSV…", systemImage: "tablecells") }
-            if let saveCSV {
-                ShareLink(item: saveCSV) { Label("Save as CSV", systemImage: "square.and.arrow.up") }
-            }
-            if !forms.batch.isEmpty {
-                Button(role: .destructive) { confirmClear = true } label: { Label("Clear all", systemImage: "trash") }
-                    .confirmationDialog("Remove all \(forms.batch.count) row(s) from the batch?", isPresented: $confirmClear,
-                                        titleVisibility: .visible) {
-                        Button("Remove all", role: .destructive) {
-                            forms.batch = []
-                            forms.editing = nil
-                        }
-                    }
-            }
-        }
-
-        Section("For every row") {
-            Picker("Source for rows that don't set one", selection: $forms.batchSource) {
-                Text("Default (OSM, with TIGER/Line fallback)").tag(SourceChoice?.none)
-                Text("OSM only").tag(SourceChoice?.some(.osm))
-                Text("TIGER/Line only").tag(SourceChoice?.some(.tiger))
-                Text("OSM and TIGER/Line, combined").tag(SourceChoice?.some(.both))
-            }
-            Toggle("Keep retrying when map servers are busy", isOn: $forms.batchWait)
-        }
     }
 }

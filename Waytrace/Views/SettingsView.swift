@@ -46,7 +46,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Sampling")
                 } footer: {
-                    Text("Changes apply the next time you press RECORD. While you stand still the app is asleep; while you move it checks your position about once a second and saves at most one point per interval. road_to_kml.py ignores points less accurate than ±40 m.")
+                    Text("Changes apply the next time you press RECORD. While you stand still the app is asleep; while you move it checks your position about once per second and saves at most one point per interval. road_to_kml.py ignores points less accurate than ±40 m.")
                 }
 
                 Section {
@@ -65,7 +65,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Battery")
                 } footer: {
-                    Text("Once every sign (no movement beyond a small circle, no walking or driving from the motion sensor, and almost no steps) agrees you've stopped for that long. Red lights or traffic jams count as driving, so GPS stays on; the same for a short break on a hike. The recording never stops. The GPS comes back after about 10 steps, as soon as the phone senses walking or driving, when you leave the spot (“Always” location access required), or at a quick GPS check every 5 minutes. If you wake it but never leave the spot, it rests again after 2 minutes. Without a GPS signal (planes, tunnels), it looks for one for 15 seconds every minute instead of searching all the time. Applies from the next RECORD.")
+                    Text("Once all signs (little movement, neither walking nor driving from the motion sensor, and almost no steps) agree you've stopped for that long, GPS rests. GPS stays on while driving, even for red lights and traffic jams. GPS comes back after about 10 steps, as soon as the phone senses walking or driving, when you leave the spot (“Always” location access required), or at a quick GPS check every 5 minutes. If you wake it but never leave the spot, it rests again after 2 minutes. With no GPS signal (planes, tunnels), it looks for one for 15 seconds of every minute instead of searching all the time. Applies from the next RECORD.")
                 }
 
                 Section {

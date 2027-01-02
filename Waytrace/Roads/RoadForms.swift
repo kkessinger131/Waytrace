@@ -4,20 +4,31 @@ import Combine
 #endif
 import RoadKit
 
-// The forms of road_to_kml_ui.html (GPS history, Flight, Road, OSM way, Batch), turned into
-// command lines for the engine, batch rows and CSV.
+// The forms of road_to_kml_ui.html (GPS history, Flight, Road), turned into command lines for
+// the engine.
 
 enum RoadMode: String, CaseIterable, Identifiable, Codable {
     // Same order as the browser UI's tabs: GPS history first.
-    case track, flight, road, xml, batch
+    case track, flight, road
     var id: String { rawValue }
     var title: String {
         switch self {
         case .road: return "Road"
         case .track: return "GPS history"
         case .flight: return "Flight"
-        case .xml: return "OSM way"
-        case .batch: return "Batch"
+        }
+    }
+}
+
+/// The two ways to find a road in the Road tab: by its name, or as one OpenStreetMap way.
+enum RoadBy: String, CaseIterable, Identifiable {
+    case name, link, file
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .name: return "Name"
+        case .link: return "OSM link"
+        case .file: return "OSM file"
         }
     }
 }
@@ -33,12 +44,13 @@ enum SourceChoice: String, CaseIterable, Identifiable, Codable {
         case .both: return "OSM and TIGER/Line, combined"
         }
     }
-    func detail(track: Bool) -> String? {
-        switch self {
-        case .auto: return track ? "For stretches OSM couldn't match, TIGER/Line is used instead; TIGER/Line is also used for trips whose OSM data couldn't be downloaded."
-                                 : "Per county, so TIGER/Line fallback needs counties (DC excepted)."
-        case .tiger: return track ? "The counties you passed through are found automatically, and each one's road file is downloaded."
-                                  : "Needs counties, except in DC."
+    /// The line under a choice. For a road by name it only says that a county is still missing.
+    func detail(track: Bool, needsCounty: Bool = false) -> String? {
+        switch (self, track) {
+        case (.auto, true): return "TIGER/Line is used instead for stretches OSM couldn't match or where OSM data couldn't be downloaded."
+        case (.tiger, true): return "The counties you passed through are found automatically, and each one's road file is downloaded."
+        case (.auto, false): return needsCounty ? "Per county, so TIGER/Line fallback needs counties." : nil
+        case (.tiger, false), (.both, false): return needsCounty ? "Needs counties." : nil
         default: return nil
         }
     }
@@ -91,28 +103,6 @@ struct ShapeOptions: Codable, Equatable {
         return p
     }
 
-    func row(_ r: inout [String: String]) {
-        let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        if let n = Int(t(lanes)), n != 0 { r["lanes"] = String(n) }
-        if !t(leftWidth).isEmpty { r["leftwidth"] = t(leftWidth) }
-        if !t(rightWidth).isEmpty { r["rightwidth"] = t(rightWidth) }
-        if !t(output).isEmpty { r["output"] = t(output) }
-        if !t(notes).isEmpty { r["notes"] = t(notes) }
-        if stripInner { r["strip_inner"] = "yes" }
-        if wait { r["wait"] = "yes" }
-    }
-
-    init() {}
-
-    init(row r: [String: String]) {
-        lanes = r["lanes"] ?? ""
-        leftWidth = r["leftwidth"] ?? ""
-        rightWidth = r["rightwidth"] ?? ""
-        output = r["output"] ?? ""
-        notes = r["notes"] ?? ""
-        stripInner = BatchRows.isTrue(r["strip_inner"])
-        wait = BatchRows.isTrue(r["wait"])
-    }
 }
 
 func outlineArgs(_ o: OutlineChoice, _ a: inout [String]) {
@@ -157,29 +147,6 @@ struct RoadForm: Codable, Equatable {
         return (a, p)
     }
 
-    var row: [String: String] {
-        let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        var r: [String: String] = ["road": t(road), "state": t(state), "county": t(county), "city": t(city)]
-        if source != .auto { r["source"] = source.rawValue }
-        if !t(from).isEmpty && !t(to).isEmpty { r["from"] = t(from); r["to"] = t(to) }
-        if !junctions { r["junctions"] = "no" }
-        if ramps { r["ramps"] = "yes" }
-        if outlines == .off { r["outlines"] = "no" } else if outlines == .both { r["outlines"] = "both" }
-        shape.row(&r)
-        return r.filter { !$0.value.isEmpty }
-    }
-
-    init() {}
-
-    init(row r: [String: String]) {
-        road = r["road"] ?? ""; state = r["state"] ?? ""; county = r["county"] ?? ""; city = r["city"] ?? ""
-        source = SourceChoice(rawValue: (r["source"] ?? "auto").lowercased().replacingOccurrences(of: " ", with: "")) ?? .auto
-        from = r["from"] ?? ""; to = r["to"] ?? ""
-        junctions = !BatchRows.isFalse(r["junctions"])
-        ramps = BatchRows.isTrue(r["ramps"])
-        outlines = BatchRows.outlineMode(r["outlines"])
-        shape = ShapeOptions(row: r)
-    }
 }
 
 enum DateKind: String, CaseIterable, Identifiable, Codable {
@@ -293,50 +260,6 @@ struct TrackForm: Codable, Equatable {
         return (a, p)
     }
 
-    var row: [String: String] {
-        var r: [String: String] = ["track": files.joined(separator: ";"), "date": dateSpec]
-        if source != .auto { r["source"] = source.rawValue }
-        if modes.count < 5 { r["travel_modes"] = modes.joined(separator: ",") }
-        if photos { r["photos"] = PhotoList.argPath(dateSpec) }
-        if recordings { r["recordings"] = TrackForm.recordingsFolder }
-        if flights { r["flights"] = "yes" }
-        if line { r["line"] = "yes" }
-        if !junctions { r["junctions"] = "no" }
-        if outlines == .off { r["outlines"] = "no" } else if outlines == .both { r["outlines"] = "both" }
-        shape.row(&r)
-        return r.filter { !$0.value.isEmpty }
-    }
-
-    init() {}
-
-    init(row r: [String: String]) {
-        files = (r["track"] ?? "").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        source = SourceChoice(rawValue: (r["source"] ?? "auto").lowercased().replacingOccurrences(of: " ", with: "")) ?? .auto
-        let d = (r["date"] ?? "").trimmingCharacters(in: .whitespaces)
-        func date(_ s: String) -> Date? {
-            let p = s.split(separator: "-").compactMap { Int($0) }
-            guard p.count >= 2 else { return nil }
-            return Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p.count > 2 ? p[2] : 1))
-        }
-        if d.isEmpty || d.lowercased() == "all" { dateKind = .all }
-        else if d.contains("..") {
-            dateKind = .range
-            let parts = d.components(separatedBy: "..")
-            if let a = date(parts[0]) { rangeFrom = a }
-            if parts.count > 1, let b = date(parts[1]) { rangeTo = b }
-        } else if d.count == 7, let m = date(d) { dateKind = .month; month = m }
-        else if let x = date(d) { dateKind = .day; day = x }
-        let modes = (r["travel_modes"] ?? "drive,walk,bike,other,train").lowercased().split(whereSeparator: { $0 == "," || $0 == " " }).map(String.init)
-        drive = modes.contains("drive"); walk = modes.contains("walk"); bike = modes.contains("bike"); other = modes.contains("other")
-        train = modes.contains("train")
-        junctions = !BatchRows.isFalse(r["junctions"])
-        outlines = BatchRows.outlineMode(r["outlines"])
-        photos = !(r["photos"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
-        recordings = !(r["recordings"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty
-        flights = BatchRows.isTrue(r["flights"])
-        line = BatchRows.isTrue(r["line"])
-        shape = ShapeOptions(row: r)
-    }
 }
 
 /// One flight, by its number and the day it left.
@@ -356,18 +279,6 @@ struct FlightForm: Codable, Equatable {
         return (a, p)
     }
 
-    var row: [String: String] {
-        let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        return ["flight": t(number), "date": TrackForm.ymd(day), "from": t(from), "to": t(to)].filter { !$0.value.isEmpty }
-    }
-
-    init() {}
-
-    init(row r: [String: String]) {
-        number = r["flight"] ?? ""; from = r["from"] ?? ""; to = r["to"] ?? ""
-        let p = (r["date"] ?? "").split(separator: "-").compactMap { Int($0) }
-        if p.count == 3, let d = Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) { day = d }
-    }
 }
 
 struct XMLForm: Codable, Equatable {
@@ -400,219 +311,79 @@ struct XMLForm: Codable, Equatable {
         return (a, p)
     }
 
-    var row: [String: String] {
-        let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        var r: [String: String] = ["source": "xml " + sourcePath, "road": t(road), "state": t(state)]
-        if !t(from).isEmpty && !t(to).isEmpty { r["from"] = t(from); r["to"] = t(to) }
-        shape.row(&r)
-        return r.filter { !$0.value.isEmpty }
+}
+
+/// The forms as they're kept between launches.
+struct SavedForms: Codable {
+    var mode: RoadMode
+    /// In the Road tab: one OpenStreetMap way rather than a road by name.
+    var way: Bool
+    var road: RoadForm, track: TrackForm, xml: XMLForm
+    var flight: FlightForm
+
+    init(mode: RoadMode, way: Bool, road: RoadForm, track: TrackForm, xml: XMLForm, flight: FlightForm) {
+        (self.mode, self.way, self.road, self.track, self.xml, self.flight) = (mode, way, road, track, xml, flight)
     }
 
-    init() {}
-
-    init(row r: [String: String]) {
-        let src = String((r["source"] ?? "").dropFirst(3)).trimmingCharacters(in: .whitespaces)
-        if src.lowercased().hasPrefix("http") { kind = .url; url = src } else { kind = .file; file = src }
-        road = r["road"] ?? ""; state = r["state"] ?? ""; from = r["from"] ?? ""; to = r["to"] ?? ""
-        shape = ShapeOptions(row: r)
+    /// Also reads what earlier builds kept, when OSM way and Batch were tabs of their own.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let tab = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        mode = tab == "xml" ? .road : RoadMode(rawValue: tab) ?? .track
+        way = try c.decodeIfPresent(Bool.self, forKey: .way) ?? (tab == "xml")
+        road = try c.decode(RoadForm.self, forKey: .road)
+        track = try c.decode(TrackForm.self, forKey: .track)
+        xml = try c.decode(XMLForm.self, forKey: .xml)
+        flight = try c.decodeIfPresent(FlightForm.self, forKey: .flight) ?? FlightForm()
     }
 }
 
-/// The batch: rows as CSV columns, saved between launches.
-enum BatchRows {
-    static let columns = ["road", "state", "county", "city", "source", "from", "to", "track", "date", "travel_modes",
-                          "photos", "recordings", "flights", "line", "line_only", "flight", "output", "notes", "lanes", "leftwidth", "rightwidth", "junctions",
-                          "ramps", "outlines", "strip_inner", "wait"]
-
-    static func isTrue(_ v: String?) -> Bool { ["y", "yes", "1", "true", "x", "on"].contains((v ?? "").trimmingCharacters(in: .whitespaces).lowercased()) }
-    static func isFalse(_ v: String?) -> Bool { ["n", "no", "0", "false", "off"].contains((v ?? "").trimmingCharacters(in: .whitespaces).lowercased()) }
-    static func outlineMode(_ v: String?) -> OutlineChoice {
-        let c = (v ?? "").trimmingCharacters(in: .whitespaces).lowercased()
-        return c == "both" ? .both : isFalse(c) ? .off : .on
-    }
-
-    static func mode(_ r: [String: String]) -> RoadMode {
-        if !(r["track"] ?? "").isEmpty { return .track }
-        if !(r["flight"] ?? "").isEmpty { return .flight }
-        if (r["source"] ?? "").lowercased().hasPrefix("xml") { return .xml }
-        return .road
-    }
-
-    static func summary(_ r: [String: String]) -> (what: String, kind: String, whereText: String) {
-        let m = mode(r)
-        let base = { (p: String) in p.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? p }
-        let what: String
-        switch m {
-        case .track: what = (r["track"] ?? "").split(separator: ";").map { base(String($0)) }.joined(separator: ", ")
-        case .flight: what = r["flight"] ?? ""
-        case .xml: what = r["road"] ?? base(String((r["source"] ?? "").dropFirst(4)))
-        default: what = r["road"] ?? ""
-        }
-        var kind = m.title
-        if let o = r["output"] { kind += " to \(o)" }
-        if let n = r["notes"] { kind += ", “\(n)”" }
-        var whereText: String
-        if m == .track {
-            whereText = r["date"] ?? "all dates"
-            if let modes = r["travel_modes"] { whereText += ", \(modes)" }
-            if r["photos"] != nil { whereText += ", with photos" }
-            if r["recordings"] != nil { whereText += ", with recordings" }
-            if isTrue(r["flights"]) { whereText += ", with flights" }
-            if isTrue(r["line_only"]) { whereText += ", line only" } else if isTrue(r["line"]) { whereText += ", and the line" }
-        } else if m == .flight {
-            whereText = r["date"] ?? ""
-            if let from = r["from"] { whereText += ", from \(from)" }
-            if let to = r["to"] { whereText += ", to \(to)" }
-        } else {
-            whereText = [r["city"], r["county"], r["state"]].compactMap { $0 }.joined(separator: ", ")
-            if let from = r["from"] { whereText += ", \(from) to \(r["to"] ?? "")" }
-        }
-        return (what.isEmpty ? "(no name)" : what, kind, whereText)
-    }
-
-    static func escape(_ s: String?) -> String {
-        let v = s ?? ""
-        let needs = v.contains(where: { $0 == "\"" || $0 == "," || $0 == "\n" || $0 == "\r" })
-            || v.first?.isWhitespace == true || v.last?.isWhitespace == true
-        return needs ? "\"" + v.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : v
-    }
-
-    static func csv(_ rows: [[String: String]]) -> String {
-        var extra: [String] = []
-        for r in rows { for k in r.keys.sorted() where !columns.contains(k) && !extra.contains(k) { extra.append(k) } }
-        let cols = columns + extra
-        return ([cols.joined(separator: ",")] + rows.map { r in cols.map { escape(r[$0]) }.joined(separator: ",") })
-            .joined(separator: "\r\n") + "\r\n"
-    }
-
-    /// Rows of a CSV (empty cells dropped, blank and #-commented rows skipped).
-    static func parse(_ text: String) -> [[String: String]] {
-        var t = text
-        if t.hasPrefix("\u{FEFF}") { t.removeFirst() }
-        let rows = CSVReader.rows(t).filter { !$0.isEmpty }
-        guard let head = rows.first else { return [] }
-        let names = head.map { h -> String in
-            var s = h.trimmingCharacters(in: .whitespaces)
-            while s.hasPrefix("-") { s.removeFirst() }
-            return s.lowercased().replacingOccurrences(of: "[\\s-]+", with: "_", options: .regularExpression)
-        }
-        return rows.dropFirst().compactMap { r -> [String: String]? in
-            guard r.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
-            if r.first?.trimmingCharacters(in: .whitespaces).hasPrefix("#") == true { return nil }
-            var o: [String: String] = [:]
-            for (i, h) in names.enumerated() where !h.isEmpty && i < r.count {
-                let v = r[i].trimmingCharacters(in: .whitespaces)
-                if !v.isEmpty { o[h] = v }
-            }
-            return o
-        }
-    }
-}
-
-/// The forms, the batch and the chosen tab, kept between launches.
+/// The forms and the chosen tab, kept between launches.
 @MainActor
 final class RoadFormStore: ObservableObject {
     static let shared = RoadFormStore()
 
     @Published var mode: RoadMode { didSet { save() } }
+    @Published var way: Bool { didSet { save() } }
     @Published var road: RoadForm { didSet { save() } }
     @Published var track: TrackForm { didSet { save() } }
     @Published var flight: FlightForm { didSet { save() } }
     @Published var xml: XMLForm { didSet { save() } }
-    @Published var batch: [[String: String]] { didSet { save() } }
-    @Published var batchSource: SourceChoice? { didSet { save() } }
-    @Published var batchWait: Bool { didSet { save() } }
-    /// The batch row being edited in a form, if any.
-    @Published var editing: (index: Int, mode: RoadMode)?
-
-    private struct Saved: Codable {
-        var mode: RoadMode, road: RoadForm, track: TrackForm, xml: XMLForm
-        var batch: [[String: String]], batchSource: SourceChoice?, batchWait: Bool
-        var flight: FlightForm?     // optional: forms saved by earlier versions have none
-    }
 
     private init() {
-        let s = UserDefaults.standard.data(forKey: "roads.forms").flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        let s = UserDefaults.standard.data(forKey: "roads.forms").flatMap { try? JSONDecoder().decode(SavedForms.self, from: $0) }
         mode = s?.mode ?? .track
+        way = s?.way ?? false
         road = s?.road ?? RoadForm()
         track = s?.track ?? TrackForm()
         var f = s?.flight ?? FlightForm()
         if f.day < Date(timeIntervalSinceNow: -10 * 86400) { f.day = Date() }   // FlightAware goes back 10 days
         flight = f
         xml = s?.xml ?? XMLForm()
-        batch = s?.batch ?? []
-        batchSource = s?.batchSource
-        batchWait = s?.batchWait ?? false
     }
 
     private func save() {
-        let s = Saved(mode: mode, road: road, track: track, xml: xml, batch: batch, batchSource: batchSource, batchWait: batchWait,
-                      flight: flight)
+        let s = SavedForms(mode: mode, way: way, road: road, track: track, xml: xml, flight: flight)
         if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: "roads.forms") }
     }
 
-    func build(_ m: RoadMode) -> ([String], [Problem]) {
-        switch m {
-        case .road: return road.build()
+    /// The Road tab's choice.
+    var roadBy: RoadBy {
+        get { !way ? .name : xml.kind == .url ? .link : .file }
+        set {
+            way = newValue != .name
+            if way { xml.kind = newValue == .link ? .url : .file }
+        }
+    }
+
+    func build() -> ([String], [Problem]) {
+        switch mode {
+        case .road: return way ? xml.build() : road.build()
         case .track: return track.build()
         case .flight: return flight.build()
-        case .xml: return xml.build()
-        case .batch: return (batchArgs, batch.isEmpty ? [Problem(field: "batch", message: "Add some rows first.")] : [])
         }
-    }
-
-    var batchArgs: [String] {
-        var a: [String] = []
-        if let s = batchSource { a += ["--source", s.rawValue] }
-        if batchWait { a.append("--wait") }
-        return a
-    }
-
-    func row(_ m: RoadMode) -> [String: String] {
-        switch m {
-        case .road: return road.row
-        case .track: return track.row
-        case .flight: return flight.row
-        case .xml: return xml.row
-        case .batch: return [:]
-        }
-    }
-
-    /// Add the form as a batch row, or update the row being edited. Returns a message.
-    func addToBatch(_ m: RoadMode) -> String {
-        let r = row(m)
-        if let e = editing, e.mode == m, e.index < batch.count {
-            var merged = batch[e.index].filter { !BatchRows.columns.contains($0.key) }
-            merged.merge(r) { $1 }
-            batch[e.index] = merged
-            editing = nil
-            return "Updated batch row \(e.index + 1)."
-        }
-        batch.append(r)
-        return "Added as row \(batch.count) of the batch."
-    }
-
-    func edit(_ i: Int) {
-        let r = batch[i]
-        let m = BatchRows.mode(r)
-        switch m {
-        case .road: road = RoadForm(row: r)
-        case .track: track = TrackForm(row: r)
-        case .flight: flight = FlightForm(row: r)
-        case .xml: xml = XMLForm(row: r)
-        case .batch: break
-        }
-        editing = (i, m)
-        mode = m
     }
 
     /// "python road_to_kml.py ..." for the current tab.
-    var command: String {
-        if mode == .batch {
-            return batch.isEmpty ? "Add rows to the batch to see its command."
-                : OptionParser.shellQuote(["python", "road_to_kml.py", "--batch", "trips.csv"] + batchArgs)
-                    + "\n\n(Save the rows as trips.csv first.)"
-        }
-        return OptionParser.shellQuote(["python", "road_to_kml.py"] + build(mode).0)
-    }
+    var command: String { OptionParser.shellQuote(["python", "road_to_kml.py"] + build().0) }
 }
