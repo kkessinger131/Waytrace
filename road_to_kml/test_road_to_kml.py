@@ -2305,6 +2305,37 @@ class FlightTests(TempDirTest):
         hops = rf.find_hops(self.points(flight_day(air=False)))
         self.assertEqual([(h.origins[0][0], h.dests[0][0], len(h.air)) for h in hops], [("DCA", "ORD", 0)])
 
+    def test_a_long_wait_at_the_gate(self):
+        """The phone rests at the gate, so the first point in the air comes long after the last one
+        on the ground; the same after landing."""
+        f = next(f for f in FA_FLIGHTS if f["ident"] == "UAL512")
+        off, on = ((rf._t(f[k]) - T_DAY).total_seconds() for k in ("actual_off", "actual_on"))
+        for wait in (600, 2700, 7200, 14400):
+            for a, b in ((3, 7), (6, 9), (10, 13), (15, 15.2), (95, 99), (99, 103), (50, 50.2)):   # minutes with a signal
+                pts = [p for p in flight_day(wait=wait, late=wait, drive=False)
+                       if not off <= p[0] <= on or a * 60 <= p[0] - off <= b * 60]
+                hops = rf.find_hops(self.points(pts))
+                self.assertEqual([(h.origins[0][0], h.dests[0][0]) for h in hops], [("DCA", "ORD")], (wait, a))
+                self.assertLess(hops[0].start.t, utc(30, 15, 1), (wait, a))
+                self.assertGreater(hops[0].end.t, utc(30, 16, 49), (wait, a))
+                self.assertTrue(all(off <= (p.t - T_DAY).total_seconds() <= on for p in hops[0].air), (wait, a))
+        # Past one airport on the way to another, and the phone off from there: not the first one.
+        dca, iad = FA_AIRPORTS["DCA"], (0, 38.9531, -77.4565)
+        road = [(off - 9000 + 20 * i, dca[1] + (iad[1] - dca[1]) * i / 90, dca[2] + (iad[2] - dca[2]) * i / 90 * 0.7) for i in range(91)]
+        pts = road + [p for p in flight_day(drive=False, wait=99999, late=900) if p[0] > on]
+        self.assertEqual(rf.find_hops(self.points(pts)), [])
+
+    def test_a_short_layover(self):
+        """A few minutes of walking between two flights, and hardly a point in the air."""
+        ord_ = FA_AIRPORTS["ORD"]
+        day = [p for p in flight_day(drive=False, air=False)]
+        land = day[-1][0]
+        sfo = FA_AIRPORTS["SFO"]
+        pts = day + [(land + 4 * 3600 + 3000 + 20 * i, sfo[1] - 0.0002 * i, sfo[2], 10.0, "walking") for i in range(12)]
+        hops = rf.find_hops(self.points(pts))
+        self.assertEqual([(h.origins[0][0], h.dests[0][0]) for h in hops], [("DCA", "ORD"), ("ORD", "SFO")])
+        self.assertLess(abs(hops[1].start.lat - ord_[1]), 0.01)
+
     def test_repeated_fixes_in_the_air(self):
         # In a metal tube the phone sometimes reports the same place for minutes, then catches up.
         pts, held = [], None

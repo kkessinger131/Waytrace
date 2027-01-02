@@ -44,6 +44,7 @@ HOP_MIN_M = 80_000.0                 # a flight takes you at least this far
 GAP_MIN_S = 20 * 60                  # a break in the points this long and HOP_MIN_M far may be one
 LULL_S = 10 * 60                     # slow or repeated fixes in the air for up to this long are bridged
 PART_MIN_M = 20_000.0                # part of a flight, where the points begin or end in the air, is at least this
+WAIT_MIN_S, WAIT_MAX_S = 5 * 60, 6 * 3600   # no points at the airport for this long before or after a flight
 AIRPORT_M = 8_000.0                  # you were at an airport if you were this close to it
 AIRPORT_FAR_M = 40_000.0             # ...or, with points in the air, one of the nearest two this close
 TIME_SLOP = timedelta(minutes=5)     # take-off can't be before the last point on the ground, give or take
@@ -352,6 +353,9 @@ def find_hops(points, eve=()):
     def air(i):
         m, s, v = legs[i]
         return v >= AIR_SPEED or (m >= HOP_MIN_M and s >= GAP_MIN_S)
+
+    def climbing(i):                                 # one end of this leg is in the air for sure
+        return legs[i][2] >= AIR_SPEED and legs[i][1] < GAP_MIN_S
     hops, i, done = [], 0, 0
     while i < len(legs):
         if not air(i):
@@ -365,12 +369,17 @@ def find_hops(points, eve=()):
             while j < len(legs) and not air(j) and lull + legs[j][1] <= LULL_S:
                 lull += legs[j][1]
                 j += 1
-            if j < len(legs) and air(j) and (lull == 0 or _still_going(legs[last + 1:j], legs[j])):
+            if j < len(legs) and air(j) and (lull == 0 or (
+                    _still_going(legs[last + 1:j], legs[j]) and not _changing_planes(pts[last + 1:j + 1], legs[last + 1:j]))):
                 last = j
                 continue
             break
+        end = last
         while last + 1 < len(legs) and legs[last + 1][2] >= KEEP_SPEED:
             last += 1
+        flown = last > first
+        first, last = (_ground(pts, first, -1, done, flown and climbing(i)),
+                       _ground(pts, last + 1, 1, len(pts) - 1, flown and climbing(end)) - 1)
         done = i = last + 1
         a, b = pts[first], pts[last + 1]
         flown = last > first
@@ -388,6 +397,31 @@ def find_hops(points, eve=()):
     return hops
 
 
+def _ground(pts, i, step, end, sure):
+    """The first point in the air can come long after the last one on the ground (the phone rested
+    at the gate), which makes the way between them look too slow for a flight; the same after
+    landing. If pts[i] is in the air, gives the next point that way (`step`) at an airport, or near
+    one if pts[i] is near none, past any slow fixes in the air. Else i itself. If it isn't `sure`
+    that pts[i] is in the air, only the point beside it will do, at an airport and after a wait."""
+    if near_airports(pts[i].lat, pts[i].lon):
+        return i
+    if not sure:
+        k = i + step
+        return k if i != end and WAIT_MIN_S <= abs((pts[k].t - pts[i].t).total_seconds()) <= WAIT_MAX_S \
+            and near_airports(pts[k].lat, pts[k].lon) else i
+    far = not near_airports(pts[i].lat, pts[i].lon, True)
+    k = i
+    while k != end:
+        k += step
+        if abs((pts[k].t - pts[k - step].t).total_seconds()) > WAIT_MAX_S:
+            return i
+        if near_airports(pts[k].lat, pts[k].lon, far):
+            return k
+        if abs((pts[k].t - pts[i].t).total_seconds()) > LULL_S:
+            return i
+    return i
+
+
 def _aloft(p, leg, left, edge):
     """Is p, where the fast part of the points begins or ends, still in the air? Only near the
     very start or end of the points (`left` seconds from it), as you'd otherwise be on the ground
@@ -401,6 +435,13 @@ def _still_going(lull, after):
     """Slow fixes between fast ones are the phone repeating itself in the air if the next
     fast leg makes up for them: that's faster than taking off again would look."""
     return sum(m for m, _, _ in lull) + after[0] >= AIR_SPEED * (sum(s for _, s, _ in lull) + after[1]) * 0.5
+
+
+def _changing_planes(points, lull):
+    """A few minutes of moving about at an airport between two fast legs is a layover, not the
+    phone repeating itself in the air."""
+    about = [k for k, (m, _, v) in enumerate(lull) if m > 0 and v < KEEP_SPEED]
+    return len(about) >= 2 and all(near_airports(points[k].lat, points[k].lon) for k in about)
 
 
 def _taxi(run):

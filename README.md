@@ -488,7 +488,9 @@ matching and batches. It needs a network connection for the map data.
   KML (`--flights`), such as `IAH-DCA UAL2311 20250604.kml`: one track of
   longitude, latitude and altitude, with no times. A flight is a hop of 80 km or
   more between two airports, with points in the air or a break of 20 minutes or
-  more (phone off). Waytrace looks up the nonstop flights between those
+  more (phone off). A long wait without points at the gate, where the GPS rests,
+  doesn't matter, even if the phone then only gets a position or two in the air.
+  Waytrace looks up the nonstop flights between those
   airports and keeps the ones that took off and landed when you did; points
   recorded in the air must also lie along the flight's path, far more closely
   than along any other flight's. If exactly one

@@ -161,6 +161,8 @@ enum Flights {
     static let hopMinM = 80_000.0, gapMinS = 20.0 * 60, lullS = 10.0 * 60
     /// Part of a flight, where the points begin or end in the air, is at least this long.
     static let partMinM = 20_000.0
+    /// No points at the airport for this long before or after a flight.
+    static let waitMinS = 5.0 * 60, waitMaxS = 6.0 * 3600
     static let airportM = 8_000.0, airportFarM = 40_000.0
     static let timeSlop: TimeInterval = 5 * 60
     /// Longer than a nonstop by this much may have been a connection.
@@ -289,6 +291,14 @@ enum Flights {
             let s = legs[from..<to].reduce(0) { $0 + $1.s } + legs[to].s
             return m >= airSpeed * s * 0.5
         }
+        // _changing_planes: a few minutes of moving about at an airport between two fast legs is
+        // a layover, not the phone repeating itself in the air.
+        func changingPlanes(_ from: Int, _ to: Int) -> Bool {
+            let about = (from..<to).filter { legs[$0].m > 0 && legs[$0].v < keepSpeed }
+            return about.count >= 2 && about.allSatisfy { !nearAirports(pts[$0].lat, pts[$0].lon).isEmpty }
+        }
+        // One end of this leg is in the air for sure.
+        func climbing(_ i: Int) -> Bool { legs[i].v >= airSpeed && legs[i].s < gapMinS }
         var hops: [Hop] = [], i = 0, done = 0
         while i < legs.count {
             guard air(i) else { i += 1; continue }
@@ -297,10 +307,14 @@ enum Flights {
             while true {
                 var j = last + 1, lull = 0.0
                 while j < legs.count && !air(j) && lull + legs[j].s <= lullS { lull += legs[j].s; j += 1 }
-                guard j < legs.count, air(j), lull == 0 || stillGoing(last + 1, j) else { break }
+                guard j < legs.count, air(j), lull == 0 || (stillGoing(last + 1, j) && !changingPlanes(last + 1, j)) else { break }
                 last = j
             }
+            let end = last
             while last + 1 < legs.count && legs[last + 1].v >= keepSpeed { last += 1 }
+            let fast = last > first
+            (first, last) = (ground(pts, first, -1, done, sure: fast && climbing(i)),
+                             ground(pts, last + 1, 1, pts.count - 1, sure: fast && climbing(end)) - 1)
             i = last + 1
             done = i
             let a = pts[first], b = pts[last + 1]
@@ -322,6 +336,30 @@ enum Flights {
             hops.append(Hop(start: a, end: b, air: Array(pts[(first + 1)..<(last + 1)]), origins: origins, dests: dests))
         }
         return hops
+    }
+
+    /// _ground: the first point in the air can come long after the last one on the ground (the
+    /// phone rested at the gate), which makes the way between them look too slow for a flight; the
+    /// same after landing. If pts[i] is in the air, gives the next point that way (`step`) at an
+    /// airport, or near one if pts[i] is near none, past any slow fixes in the air. Else i itself.
+    /// If it isn't `sure` that pts[i] is in the air, only the point beside it will do, at an
+    /// airport and after a wait.
+    private static func ground(_ pts: [TrackPoint], _ i: Int, _ step: Int, _ end: Int, sure: Bool) -> Int {
+        guard nearAirports(pts[i].lat, pts[i].lon).isEmpty else { return i }
+        if !sure {
+            guard i != end else { return i }
+            let k = i + step, s = abs(pts[k].t!.seconds(since: pts[i].t!))
+            return s >= waitMinS && s <= waitMaxS && !nearAirports(pts[k].lat, pts[k].lon).isEmpty ? k : i
+        }
+        let far = nearAirports(pts[i].lat, pts[i].lon, far: true).isEmpty
+        var k = i
+        while k != end {
+            k += step
+            if abs(pts[k].t!.seconds(since: pts[k - step].t!)) > waitMaxS { return i }
+            if !nearAirports(pts[k].lat, pts[k].lon, far: far).isEmpty { return k }
+            if abs(pts[k].t!.seconds(since: pts[i].t!)) > lullS { return i }
+        }
+        return i
     }
 
     /// without_air: the points, less those on the plane, in the air and taxiing (they could

@@ -152,6 +152,13 @@ def flight_early(path):
     T.write_recording(path, T.flight_day("AAL731", wait=6000))
 
 
+def flight_gate(path):
+    """Two hours without a point at the gate, then only three minutes of them in the air."""
+    pts = T.flight_day("UAL512", wait=7200)
+    off = next(p[0] for p in pts if p[4] == "stationary")
+    T.write_recording(path, [p for p in pts if p[4] != "stationary" or 600 <= p[0] - off <= 780])
+
+
 def flight_part(first):
     """A flight day cut in two in the air, as a recording is at midnight."""
     return lambda path: T.write_recording(path, T.cut_flight()[0 if first else 1])
@@ -232,6 +239,7 @@ JOBS = [
     ("flights", ["--track", "flight.csv", "--flights", "--no-outlines"], "flight.csv"),
     ("flights_taxi", ["--track", "taxi.csv", "--flights", "--no-outlines"], "taxi.csv"),
     ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
+    ("flights_gate", ["--track", "gate.csv", "--flights", "--no-outlines"], "gate.csv"),
     ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
     ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
     ("wrong_labels", ["--track", "labels.csv", "--no-outlines"], "labels.csv"),
@@ -285,6 +293,7 @@ def recording_kmls(path):
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
           "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early,
+          "gate.csv": flight_gate,
           "changed.csv": flight_changed(0), "changed4.csv": flight_changed(4), "changed90.csv": flight_changed(90),
           "part1.csv": flight_part(True), "part2.csv": flight_part(False),
           "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,

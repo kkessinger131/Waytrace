@@ -67,6 +67,37 @@ final class FlightTests: EngineTestCase {
         XCTAssertTrue(Flights.findHops(wild).isEmpty)
     }
 
+    /// The phone rests at the gate, so the first point in the air comes long after the last one on
+    /// the ground; the same after landing. (test_a_long_wait_at_the_gate)
+    func testALongWaitAtTheGate() throws {
+        func waiting(_ wait: Double, _ signal: ClosedRange<Double>) -> [TrackPoint] {
+            day().compactMap { p in
+                let m = p.t!.seconds(since: at(0)) / 60
+                if m >= 0 && m <= 110 { return signal.contains(m) ? p : nil }
+                return TrackPoint(p.t!.adding(seconds: (m < 0 ? -wait : wait) * 60), p.lat, p.lon, 10, "WALKING")
+            }
+        }
+        for wait in [10.0, 45, 120, 240] {
+            for signal in [3.0...7, 6...9, 10...13, 15...15, 97...100, 101...104, 50...50] {
+                let hops = Flights.findHops(waiting(wait, signal))
+                XCTAssertEqual(hops.map { "\($0.origins[0].iata)-\($0.dests[0].iata)" }, ["DCA-ORD"], "\(wait) \(signal)")
+                XCTAssertTrue(hops.allSatisfy { $0.start.t! < at(0) && $0.end.t! > at(110) && !$0.air.isEmpty }, "\(wait) \(signal)")
+            }
+        }
+        // And it's the right flight of several, by those few points.
+        engine.services.flightAware = { [unowned self] url, _ in
+            if url.contains("/track") { return self.answer(url.contains("UAL2-1") ? self.track(0, 110) : self.track(-60, 50)) }
+            return self.answer(["flights": [["segments": [self.flight("AAL9", -60, 50)]], ["segments": [self.flight("UAL2", 0, 110)]]]])
+        }
+        XCTAssertEqual(try engine.findFlights(Flights.findHops(waiting(120, 10...13))), ["DCA-ORD UAL2 20261030.kml"])
+    }
+
+    func testAShortLayover() {
+        let there = day(air: false)
+        let on = there.map { TrackPoint($0.t!.adding(seconds: 5 * 3600), 37.6188 - 0.0002, -122.3754, 10, "WALKING") }.suffix(8)
+        XCTAssertEqual(Flights.findHops(there + on).map { "\($0.origins[0].iata)-\($0.dests[0].iata)" }, ["DCA-ORD", "ORD-SFO"])
+    }
+
     func testLandingAfterMidnight() {
         let all = day(), cut = at(60)
         let before = all.filter { $0.t! < cut }, after = all.filter { $0.t! >= cut }
