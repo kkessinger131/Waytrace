@@ -308,7 +308,7 @@ final class RunSummaryTests: XCTestCase {
         XCTAssertFalse(saved.hasProblems)
         let two = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
                                   log: ["  Note: 2 flight(s) could be it, and your points don't settle which. Save the right one with:"], outputs: ["a.kml"])
-        XCTAssertTrue(two.body.hasSuffix("Problems: more than one flight fits, so pick one."), two.body)
+        XCTAssertTrue(two.body.hasSuffix("Problems: more than one flight fits, so open Waytrace to pick yours."), two.body)
         let none = RunSummary.make(label: "Daily roads: 2026-10-30", outcome: .done, error: nil,
                                    log: ["  WARNING: couldn't look this flight up: FlightAware said no."], outputs: ["a.kml"])
         XCTAssertTrue(none.body.hasSuffix("Problems: a flight couldn't be looked up."), none.body)

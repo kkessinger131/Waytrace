@@ -3,16 +3,27 @@ import Combine
 import RoadKit
 
 /// Flights that were found in a recording but couldn't be saved by themselves: listed in the
-/// Roads tab under Flight, with one reminder while FlightAware still has them.
+/// Roads tab under Flight, with one reminder while FlightAware still has them. The Record tab
+/// asks about the ones only you can tell (see FlightAnswer.swift).
 @MainActor
 final class FlightReminders: ObservableObject {
     static let shared = FlightReminders()
 
     @Published private(set) var flights: UnsavedFlights
     private static let key = "flights.unsaved"
+    /// The Record tab can be there before the phone's first unlock, when the settings look empty:
+    /// the kept list must not be taken for empty then, and written over.
+    private var loaded = false
 
     private init() {
-        flights = UserDefaults.standard.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(UnsavedFlights.self, from: $0) } ?? UnsavedFlights()
+        flights = UnsavedFlights()
+        load()
+    }
+
+    private func load() {
+        guard !loaded, FirstUnlock.happened else { return }
+        loaded = true
+        if let d = UserDefaults.standard.data(forKey: Self.key), let kept = try? JSONDecoder().decode(UnsavedFlights.self, from: d) { flights = kept }
     }
 
     /// After any run: adds the flights it couldn't save, and drops the ones there's a path for now.
@@ -22,12 +33,27 @@ final class FlightReminders: ObservableObject {
                           canLookUp: [.noKey, .again, .cut].contains(t.kind),
                           choices: job.flightChoices.filter { $0.group == t.group }.map {
                               .init(ident: $0.ident, origin: $0.origin, dest: $0.dest, times: $0.times, argv: $0.argv)
-                          })
+                          },
+                          kind: Self.kind(t.kind))
         })
     }
 
+    private static func kind(_ k: FlightTrouble.Kind) -> UnsavedFlight.Kind {
+        switch k {
+        case .choose: return .pick
+        case .connection: return .connection
+        case .cut: return .cut
+        case .noKey: return .key
+        case .again: return .later
+        case .failed, .tooOld: return .failed
+        }
+    }
+
     /// Opened again: some may be saved, or too old, by now.
-    func refresh() { if !flights.all.isEmpty { apply([]) } }
+    func refresh() {
+        load()
+        if !flights.all.isEmpty { apply([]) }
+    }
 
     func dismiss(_ f: UnsavedFlight) {
         flights.dismiss(f.id, now: Date())
@@ -35,6 +61,8 @@ final class FlightReminders: ObservableObject {
     }
 
     private func apply(_ found: [UnsavedFlight]) {
+        load()
+        guard loaded else { return }
         let before = flights
         guard !found.isEmpty || !before.all.isEmpty else { return }
         let files = Set(RoadJobs.shared.files.map(\.url.lastPathComponent) + Backup.shared.roadKMLNames())

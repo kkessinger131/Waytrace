@@ -7,11 +7,11 @@ struct WaytraceApp: App {
     @StateObject private var recorder = LocationRecorder.shared
     @StateObject private var update = UpdateAsk.shared
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab = "record"
+    @ObservedObject private var screen = ScreenChoice.shared
 
     var body: some Scene {
         WindowGroup {
-            TabView(selection: $tab) {
+            TabView(selection: $screen.tab) {
                 ContentView()
                     .tabItem { Label("Record", systemImage: "record.circle") }
                     .tag("record")
@@ -25,7 +25,7 @@ struct WaytraceApp: App {
             .environmentObject(recorder)
             .preferredColorScheme(.dark)
             // Control Center's Start and Stop buttons land on the Record tab.
-            .onChange(of: recorder.controlRevision) { _, _ in tab = "record" }
+            .onChange(of: recorder.controlRevision) { _, _ in screen.tab = "record" }
             .alert("Rerun your earlier road maps?", isPresented: $update.asking) {
                 Button(update.recordings.count == 1 ? "Rerun 1 map" : "Rerun \(update.recordings.count) maps") { update.answer(rerun: true) }
                 Button("Not now", role: .cancel) { update.answer(rerun: false) }

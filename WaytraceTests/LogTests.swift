@@ -319,6 +319,61 @@ final class UnsavedFlightTests: XCTestCase {
         XCTAssertEqual(u.all, [])
     }
 
+    private func asked(_ from: String?, _ to: String, _ kind: UnsavedFlight.Kind, choices: Int = 0) -> UnsavedFlight {
+        var f = flight(from, to)
+        f.kind = kind
+        f.choices = (0..<choices).map { .init(ident: "UAL\($0 + 1)", origin: from ?? "DCA", dest: to, times: "6:40 PM to 9:10 PM", argv: ["--flight", "UAL\($0 + 1)"]) }
+        return f
+    }
+
+    func testTheRecordTabAsksOnlyWhatYouCanAnswer() {
+        var u = UnsavedFlights()
+        XCTAssertNil(u.notice(day: { _ in "Oct 30" }))
+        u.update(found: [asked("DCA", "ORD", .later), asked("ORD", "DEN", .key)], files: [], now: left)
+        XCTAssertEqual(u.all.count, 2)
+        XCTAssertNil(u.notice(day: { _ in "Oct 30" }), "nothing to answer")
+        u.update(found: [asked("DEN", "SFO", .pick, choices: 2)], files: [], now: left)
+        XCTAssertEqual(u.toAnswer.map(\.route), ["DEN to SFO"])
+        XCTAssertEqual(u.notice(day: { _ in "Oct 30" })?.title, "Which flight did you take?")
+        XCTAssertEqual(u.notice(day: { _ in "Oct 30" })?.detail, "DEN to SFO, Oct 30. Tap to choose it.")
+        u.update(found: [asked(nil, "LAX", .cut)], files: [], now: left)
+        XCTAssertEqual(u.notice(day: { _ in "Oct 30" })?.title, "2 flights need your answer")
+        XCTAssertTrue(u.notice(day: { _ in "Oct 30" })!.detail.hasSuffix(". Tap to answer."))
+        u.update(found: [], files: ["DEN-SFO UAL2 20261030.kml"], now: left)
+        XCTAssertEqual(u.notice(day: { _ in "Oct 30" })?.detail, "To LAX, Oct 30. Tap to enter its number.", "the other one is saved")
+        u.dismiss(u.toAnswer[0].id, now: left)
+        XCTAssertNil(u.notice(day: { _ in "Oct 30" }))
+    }
+
+    func testAListKeptByAnEarlierBuild() throws {
+        // Without `kind`, as builds up to 28 wrote it.
+        let old = """
+        {"all":[{"from":"DEN","to":"ORD","left":800000000,"landed":800010000,"reason":"it could be UAL1 or UAL2, so save the right one with Flight in the Roads tab","canLookUp":false,
+        "choices":[{"ident":"UAL1","origin":"DEN","dest":"ORD","times":"1 PM to 4 PM","argv":["--flight","UAL1"]}]},
+        {"from":"ORD","to":"DCA","left":800020000,"landed":800030000,"reason":"there's no FlightAware key","canLookUp":true,"choices":[]}],"dismissed":{}}
+        """
+        let u = try JSONDecoder().decode(UnsavedFlights.self, from: Data(old.utf8))
+        XCTAssertEqual(u.toAnswer.map(\.route), ["DEN to ORD"])
+        XCTAssertEqual(u.toAnswer[0].why, "More than one flight fits your recording. Tap the one you took.")
+    }
+
+    func testWhyItAsks() {
+        XCTAssertTrue(asked("DCA", "SFO", .connection).why.hasPrefix("It looks like you changed planes"))
+        XCTAssertTrue(asked("DCA", "SFO", .connection, choices: 1).why.hasPrefix("It took longer than a nonstop flight"))
+        XCTAssertEqual(asked(nil, "SFO", .cut).why, "It took off before the recording began, so save it by its number.")
+        var lost = asked("DCA", "SFO", .failed)
+        lost.reason = "FlightAware has no flight like that"
+        XCTAssertEqual(lost.why, "FlightAware has no flight like that.")
+        XCTAssertEqual(lost.notice(day: "Oct 30").title, "A flight couldn't be saved")
+        // The same from an earlier build's list.
+        lost.kind = nil
+        XCTAssertEqual(lost.notice(day: "Oct 30").detail, "DCA to SFO, Oct 30. Tap to see why.")
+        var cut = flight(nil, "SFO", "it took off before this recording began, so save it with Flight in the Roads tab")
+        cut.canLookUp = true
+        XCTAssertTrue(cut.needsAnswer)
+        XCTAssertTrue(flight("DCA", "SFO").why.hasPrefix("It looks like you changed planes"))
+    }
+
     func testOneReminderInTime() {
         let f = flight("DCA", "SFO")
         XCTAssertEqual(f.reminder(now: left), left.addingTimeInterval(8 * 86400))

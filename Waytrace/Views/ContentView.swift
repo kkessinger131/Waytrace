@@ -10,12 +10,20 @@ struct ContentView: View {
     @StateObject private var summaries = SummaryCache()
     @State private var showSettings = false
     @State private var showExportAll = false
+    @ObservedObject private var unsaved = FlightReminders.shared
+    @State private var showFlights = false
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     @Namespace private var mapScope
 
     var body: some View {
         NavigationStack {
             List {
+                if let ask = unsaved.flights.notice(day: FlightNotice.day) {
+                    Section {
+                        Button { showFlights = true } label: { FlightNotice(title: ask.title, detail: ask.detail) }
+                    }
+                }
+
                 Section {
                     Map(position: $camera, scope: mapScope) {
                         UserAnnotation()
@@ -94,6 +102,7 @@ struct ContentView: View {
             }
             .safeAreaInset(edge: .bottom) { ControlBar() }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $showFlights) { FlightAnswerView() }
             .sheet(isPresented: $showExportAll) {
                 ExportSheet(sessions: sessions, title: "All recordings", baseName: "waytrace_all")
             }

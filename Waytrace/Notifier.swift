@@ -146,7 +146,8 @@ final class Notifier: NSObject, ObservableObject, UNUserNotificationCenterDelega
                 let content = UNMutableNotificationContent()
                 content.title = "\(f.route), \(f.left.formatted(.dateTime.month(.abbreviated).day())), isn't saved yet"
                 content.body = "\(f.reason.prefix(1).uppercased() + f.reason.dropFirst()). FlightAware has it until about "
-                    + "\(f.until.formatted(date: .abbreviated, time: .shortened)). It's listed in the Roads tab under Flight."
+                    + "\(f.until.formatted(date: .abbreviated, time: .shortened)). "
+                    + (f.needsAnswer ? "Open Waytrace to say which flight it was." : "It's listed in the Roads tab under Flight.")
                 content.sound = .default
                 let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(5, at.timeIntervalSince(now)), repeats: false)
                 try? await center.add(UNNotificationRequest(identifier: "flight-\(f.id)", content: content, trigger: trigger))

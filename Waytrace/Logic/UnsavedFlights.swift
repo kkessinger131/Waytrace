@@ -13,6 +13,19 @@ struct UnsavedFlight: Codable, Equatable, Identifiable, Sendable {
         var argv: [String]
     }
 
+    enum Kind: String, Codable, Sendable {
+        /// More than one flight fits.
+        case pick
+        /// Two flights or more with no point on the ground between them, or a very long wait.
+        case connection
+        /// It took off before the recording began.
+        case cut
+        /// FlightAware knows no such flight.
+        case failed
+        /// Nothing for you to answer: there's no FlightAware key, or Waytrace looks again by itself.
+        case key, later
+    }
+
     /// Airport codes; no `from` when the recording began in the air.
     var from: String?
     var to: String
@@ -23,10 +36,46 @@ struct UnsavedFlight: Codable, Equatable, Identifiable, Sendable {
     /// Looking it up again may work (a missing key, or FlightAware was out of reach).
     var canLookUp = false
     var choices: [Choice] = []
+    /// nil in lists kept by builds before this was added.
+    var kind: Kind?
 
     var id: String { "\(from ?? "")-\(to) \(Int(left.timeIntervalSince1970 / 60))" }
     /// "DCA to ORD"
     var route: String { from.map { "\($0) to \(to)" } ?? "To \(to)" }
+
+    /// `kind`, or what it must have been from what earlier builds kept.
+    private var known: Kind {
+        if let kind { return kind }
+        if reason.contains("connection") { return .connection }
+        if !choices.isEmpty { return .pick }
+        if reason.hasPrefix("it took off before") { return .cut }
+        return canLookUp ? .later : .failed
+    }
+
+    /// Nothing more happens to it without you: the Record tab asks.
+    var needsAnswer: Bool { known != .key && known != .later }
+
+    /// The Record tab's notice about it.
+    func notice(day: String) -> (title: String, detail: String) {
+        if known == .failed { return ("A flight couldn't be saved", "\(route), \(day). Tap to see why.") }
+        return ("Which flight did you take?", "\(route), \(day). " + (choices.isEmpty ? "Tap to enter its number." : "Tap to choose it."))
+    }
+
+    /// Why it asks, with the choices.
+    var why: String {
+        switch known {
+        case .connection where choices.isEmpty:
+            return "It looks like you changed planes, and your phone got no position there. Save each flight by its number."
+        case .connection:
+            return "It took longer than a nonstop flight: a long wait at the airport, or you changed planes. If one of these was your flight, tap it. If you changed planes, save each flight by its number."
+        case .pick:
+            return "More than one flight fits your recording. Tap the one you took."
+        case .cut:
+            return "It took off before the recording began, so save it by its number."
+        case .failed, .key, .later:
+            return reason.prefix(1).uppercased() + reason.dropFirst() + "."
+        }
+    }
 
     /// FlightAware's Personal plan goes back this far.
     static let kept: TimeInterval = 10 * 86400
@@ -42,6 +91,17 @@ struct UnsavedFlight: Codable, Equatable, Identifiable, Sendable {
 /// The unsaved flights, kept between launches.
 struct UnsavedFlights: Codable, Equatable, Sendable {
     private(set) var all: [UnsavedFlight] = []
+    /// The ones the Record tab asks about.
+    var toAnswer: [UnsavedFlight] { all.filter(\.needsAnswer) }
+
+    /// The Record tab's notice, or nil if there's nothing to ask.
+    func notice(day: (Date) -> String) -> (title: String, detail: String)? {
+        let asks = toAnswer
+        guard let f = asks.first else { return nil }
+        if asks.count == 1 { return f.notice(day: day(f.left)) }
+        return ("\(asks.count) flights need your answer", asks.map(\.route).joined(separator: ", ") + ". Tap to answer.")
+    }
+
     /// Dismissed ones, so mapping the same recording again doesn't bring them back.
     private(set) var dismissed: [String: Date] = [:]
 

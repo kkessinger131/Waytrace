@@ -528,6 +528,12 @@ matching and batches. It needs a network connection for the map data.
   paste it in Roads › Settings (the gear, top left). It's kept in the iPhone's Keychain:
   not in backups, exports or logs, and sent only to FlightAware. Without a key,
   the log notes the flight and the roads are mapped as usual.
+- **When only you can tell which flight it was** (more than one fits, it may have
+  been a connection, it took off before the recording began, or FlightAware has
+  no such flight), a notice appears at the top of the **Record** tab. Tap it,
+  then tap the flight you took and its path is saved; or enter its number, or
+  say you don't need it. The notice goes away once that's done, and it isn't
+  there for a flight Waytrace looks up again by itself.
 - **Flights not saved yet:** a flight that was found but couldn't be saved by
   itself (no key, FlightAware out of reach, more than one fits, or it looks like
   a connection) is listed at the top of the **Flight** tab until its path is
@@ -608,7 +614,7 @@ stay in step.
 | `PhotoLibrary.swift` | Reads photo times and places for the KML, the daily road map and the Photos tab |
 | `Intents/` | Start and Stop Recording for Control Center, Shortcuts and Siri |
 | `WaytraceControls/` | The widget extension holding the two Control Center buttons (iOS 18) |
-| `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings. No screen has a button in its top right corner, which the owner's iPhone can't show: toolbar buttons go at the top left, **Save**, **Use point**, **Copy log** and **Cancel run** at the bottom, and a map's own buttons at its bottom right (`ScreenButtons.swift`) |
+| `Views/` | SwiftUI screens: main screen with RECORD/STOP, recording detail (with the battery chart), export sheet, Photos tab, settings, which flight you took (`FlightAnswer`). No screen has a button in its top right corner, which the owner's iPhone can't show: toolbar buttons go at the top left, **Save**, **Use point**, **Copy log** and **Cancel run** at the bottom, and a map's own buttons at its bottom right (`ScreenButtons.swift`) |
 | `Roads/` | The Roads tab: forms and batch (`RoadForms`), runs and output files (`RoadJobs`), their logs (`RunLogs`), flights not saved yet (`FlightReminders`), screens (`RoadsView`, `RunView`), the FlightAware key in the Keychain (`FlightKey`) |
 | `RoadKit/` | Swift package: the port of road_to_kml.py, road_aliases.py, road_tracks.py, road_trains.py (`Tracks/Trains.swift`), road_flights.py (`Tracks/Flights.swift`), mirror_stats.py and county_fips.py, on GEOS (the library Shapely uses) |
 | `RoadKit/Tests/` | The port of test_road_to_kml.py, with the same synthetic DC street grid, made-up subway line and offline fakes; the cross-check and alias parity tests |
