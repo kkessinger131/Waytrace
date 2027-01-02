@@ -2470,7 +2470,7 @@ class FlightTests(TempDirTest):
             self.assertIn("so it may have been a connection", out, stem)
             write_seen(f"{stem}.log.json", seen)
             out = run_main([*argv, "--flights", "--line-only", "--output", "l.kml"])[1]
-            self.assertIn("  You were still at DCA at 12:05, by a rough position.", out, stem)
+            self.assertRegex(out, r"\n  You were still at DCA at \d\d:05, by a rough position\.\n", stem)   # in this computer's zone
             self.assertTrue(os.path.exists("DCA-ORD AAL731 20261030.kml"), stem)
 
     def test_seen_at_the_gate_in_what_the_app_makes(self):
