@@ -682,6 +682,9 @@ final class LocationRecorder: NSObject, ObservableObject {
             latestFix = location
 
             if stillness != nil {
+                if gpsIsOff, location.horizontalAccuracy <= RecordingLog.roughest {
+                    log.sighted(.init(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude, time: location.timestamp))
+                }
                 let f = StillnessDetector.Fix(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
                                               accuracy: location.horizontalAccuracy, time: location.timestamp)
                 if let e = stillness?.fix(f) {

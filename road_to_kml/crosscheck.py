@@ -159,6 +159,34 @@ def flight_gate(path):
     T.write_recording(path, [p for p in pts if p[4] != "stationary" or 600 <= p[0] - off <= 780])
 
 
+STILL = [(T.utc(30, 14, 0), "DCA", 0.0), (T.utc(30, 16, 5), "DCA", 0.003)]       # seen at the gate
+
+
+def still_log(path):
+    T.write_seen(path, STILL)
+
+
+def flight_still(path):
+    """Three hours at the gate, and the phone off in the air."""
+    T.write_recording(path, T.flight_day("AAL731", air=False, wait=3 * 3600))
+
+
+def still_recordings(path):
+    os.makedirs(path, exist_ok=True)
+    flight_still(os.path.join(path, "2026-10-30_09-00-00.csv"))
+    still_log(os.path.join(path, "2026-10-30_09-00-00.log.json"))
+
+
+def still_json(path):
+    """The same as the app hands it to a run."""
+    locs = [{"latitudeE7": round(la * 1e7), "longitudeE7": round(lo * 1e7), "accuracy": acc,
+             "timestamp": (T.T_DAY + timedelta(seconds=s)).isoformat()}
+            for s, la, lo, acc, _ in T.flight_day("AAL731", air=False, wait=3 * 3600)]
+    seen = [{"time": t.timestamp(), "latitude": T.FA_AIRPORTS[c][1] + n, "longitude": T.FA_AIRPORTS[c][2]} for t, c, n in STILL]
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"locations": locs, "waytraceSeen": seen}, fh, indent=1)
+
+
 def flight_part(first):
     """A flight day cut in two in the air, as a recording is at midnight."""
     return lambda path: T.write_recording(path, T.cut_flight()[0 if first else 1])
@@ -240,6 +268,10 @@ JOBS = [
     ("flights_taxi", ["--track", "taxi.csv", "--flights", "--no-outlines"], "taxi.csv"),
     ("flights_early", ["--track", "early.csv", "--flights", "--no-outlines"], "early.csv"),
     ("flights_gate", ["--track", "gate.csv", "--flights", "--no-outlines"], "gate.csv"),
+    ("flights_still", ["--track", "still.csv", "--flights", "--no-outlines"], "still.csv;still.log.json"),
+    ("flights_still_recs", ["--track", "other.csv", "--recordings", "stillrecs", "--flights", "--line-only"], "other.csv;stillrecs"),
+    ("flights_still_json", ["--track", "still.json", "--flights", "--line-only"], "still.json"),
+    ("flights_still_odd", ["--track", "odd.csv", "--flights", "--line-only"], "odd.csv;odd.log.json"),
     ("flights_midnight", ["--track", "redeye.json", "--date", "2026-10-30", "--flights", "--line-only"], "redeye.json"),
     ("flights_two_fit", ["--track", "off.csv", "--flights", "--no-outlines", "--travel-modes", "drive"], "off.csv"),
     ("wrong_labels", ["--track", "labels.csv", "--no-outlines"], "labels.csv"),
@@ -293,7 +325,10 @@ def recording_kmls(path):
 MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": photos, "recs": recordings,
           "kmlrecs": recording_kmls, "wrongway.csv": against_one_way,
           "flight.csv": flight_window, "taxi.csv": flight_taxi, "off.csv": flight_off, "early.csv": flight_early,
-          "gate.csv": flight_gate,
+          "gate.csv": flight_gate, "still.csv": flight_still, "still.log.json": still_log, "still.json": still_json,
+          "stillrecs": still_recordings, "odd.log.json": still_log,
+          "odd.csv": lambda path: T.write_recording(path, T.flight_day(air=False)),
+          "other.csv": lambda path: T.write_recording(path, [(7200, *T.FA_AIRPORTS["DCA"][1:3])]),
           "changed.csv": flight_changed(0), "changed4.csv": flight_changed(4), "changed90.csv": flight_changed(90),
           "part1.csv": flight_part(True), "part2.csv": flight_part(False),
           "subway.csv": subway, "subwayback.csv": subway_back, "beside.csv": car_beside, "Subway.json": subway_timeline,
@@ -302,8 +337,8 @@ MAKERS = {"Timeline.json": timeline, "Records.json": records, "photos.csv": phot
 
 def flight_log(text):
     """The log's lines about flights (both versions word them the same)."""
-    keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  If it was", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
-    return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} ", x))]
+    keep = ("  Flight", "  It was", "  Left out", "  Note: ", "  If it was", "  You were still", "  WARNING: couldn't look", "    ", "  Saved: ", "ERROR: ")
+    return [x for x in text.splitlines() if x.startswith(keep) and (" fli" in x.lower() or re.search(r"[A-Z]{3}-[A-Z]{3} |still at [A-Z]{3}", x))]
 
 
 def track_log(text):

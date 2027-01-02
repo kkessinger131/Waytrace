@@ -38,6 +38,8 @@ struct Hop {
     let start: TrackPoint, end: TrackPoint
     let air: [TrackPoint]
     let origins: [Airport], dests: [Airport]
+    /// When a position too rough to be a point last had you at the airport, after `start`.
+    var still: Date?
 }
 
 /// Flights in GPS history that weren't saved, and why, for the app's notes.
@@ -338,6 +340,44 @@ enum Flights {
         return hops
     }
 
+    /// seen_at_rest: the rough positions (from wifi, mostly) that a Waytrace recording got while its
+    /// GPS rested or had no signal: from the log beside a recording's CSV, or kept in the
+    /// Records.json the app makes of it. They're too rough for the roads, but say where you still were.
+    static func seenAtRest(_ path: String, read: (String) -> Data?) -> [(t: Date, lat: Double, lon: Double)] {
+        func json(_ d: Data?) -> [String: Any] { d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:] }
+        var spots: [[String: Any]] = []
+        switch (path as NSString).pathExtension.lowercased() {
+        case "csv":
+            let log = json(read((path as NSString).deletingPathExtension + ".log.json"))
+            for k in ["rests", "lost"] {
+                for r in log[k] as? [[String: Any]] ?? [] { spots += r["seen"] as? [[String: Any]] ?? [] }
+            }
+        case "json":
+            guard let d = read(path), d.range(of: Data("\"waytraceSeen\"".utf8)) != nil else { return [] }
+            spots = json(d)["waytraceSeen"] as? [[String: Any]] ?? []
+        default:
+            return []
+        }
+        return spots.compactMap { s in
+            func number(_ k: String) -> Double? { (s[k] as? NSNumber)?.doubleValue }
+            guard let t = number("time"), let la = number("latitude"), let lo = number("longitude") else { return nil }
+            return (Date(timeIntervalSince1970: t), la, lo)
+        }
+    }
+
+    /// still_there: the hops, with the last time you were seen at the airport before each.
+    static func stillThere(_ hops: [Hop], _ seen: [(t: Date, lat: Double, lon: Double)]) -> [Hop] {
+        hops.map { h in
+            guard !h.origins.isEmpty, !h.dests.isEmpty else { return h }
+            let from = h.start.t!.date, until = (h.air.first ?? h.end).t!.date
+            var out = h
+            out.still = seen.filter {
+                from < $0.t && $0.t < until && Tracks.haversine($0.lat, $0.lon, h.start.lat, h.start.lon) <= airportM
+            }.map(\.t).max()
+            return out
+        }
+    }
+
     /// _ground: the first point in the air can come long after the last one on the ground (the
     /// phone rested at the gate), which makes the way between them look too slow for a flight; the
     /// same after landing. If pts[i] is in the air, gives the next point that way (`step`) at an
@@ -583,7 +623,7 @@ extension RoadToKML {
         if t1 <= now.addingTimeInterval(-Flights.maxAge) { throw FlightError("it was \(Flights.tooOld)") }
         let start = max(t0.addingTimeInterval(-6 * 3600), now.addingTimeInterval(-Flights.maxAge + 300))
         let end = min(t1, now.addingTimeInterval(86400))
-        var seen: [String: Flight] = [:], flying = false
+        var seen: [String: Flight] = [:], flying: [Date] = []
         for a in hop.origins.prefix(2) {
             for b in hop.dests.prefix(2) {
                 try checkCancel()
@@ -593,16 +633,30 @@ extension RoadToKML {
                     guard let segs = item["segments"] as? [[String: Any]], segs.count == 1 else { continue }
                     let f = Flight(raw: segs[0])
                     guard !f.cancelled, let off = f.off, off >= t0.addingTimeInterval(-Flights.timeSlop) else { continue }
-                    guard let on = f.on else { flying = true; continue }
+                    guard let on = f.on else { flying.append(off); continue }
                     if on <= t1.addingTimeInterval(Flights.timeSlop), seen[f.id] == nil { seen[f.id] = f }
                 }
             }
         }
+        // It can't have taken off while you were still seen at the airport. If that leaves none,
+        // something is off: then it's for you to say.
+        var since = t0, odd = false
+        if let still = hop.still, !seen.isEmpty {
+            let first = still.addingTimeInterval(-Flights.timeSlop)
+            let later = seen.filter { $0.value.off! >= first }
+            if !later.isEmpty {
+                (seen, since) = (later, still)
+            } else if flying.contains(where: { $0 >= first }) {
+                seen = [:]
+            } else {
+                odd = true
+            }
+        }
         // the least time to spare first
-        func spare(_ f: Flight) -> Double { t1.timeIntervalSince(t0) - f.on!.timeIntervalSince(f.off!) }
+        func spare(_ f: Flight) -> Double { t1.timeIntervalSince(since) - f.on!.timeIntervalSince(f.off!) }
         let found = seen.values.sorted { (spare($0), $0.id) < (spare($1), $1.id) }
         if found.isEmpty {
-            if flying { throw FlightError("FlightAware doesn't have its landing yet; run this again in a while", again: true) }
+            if !flying.isEmpty { throw FlightError("FlightAware doesn't have its landing yet; run this again in a while", again: true) }
             let none = "FlightAware has no nonstop flight between those airports at that time"
             if t1.timeIntervalSince(t0) >= Flights.nonstopS(hop) + Flights.connectS { return Found(connection: none) }
             throw FlightError(none + " (a private flight, or another airport nearby?)")
@@ -635,11 +689,21 @@ extension RoadToKML {
             }
             return Found(choices: could(found))
         }
-        if found.count == 1 && longer.isEmpty { return Found(flight: found[0], positions: try flightTrack(found[0])) }
+        if found.count == 1 && longer.isEmpty && !odd { return Found(flight: found[0], positions: try flightTrack(found[0])) }
         return Found(choices: could(found), connection: longer)
     }
 
     private func flightSaved(_ f: Flight) -> Bool { FileManager.default.fileExists(atPath: outputURL("\(f.name).kml").path) }
+
+    /// still_there with seen_at_rest, for the files of a run: when you were last seen at the airport.
+    func stillThere(_ hops: [Hop], _ o: Options) throws -> [Hop] {
+        guard let first = hops.map({ $0.start.t! }).min(), let last = hops.map({ $0.end.t! }).max() else { return hops }
+        var files = (o.track ?? []) + (o.before ?? [])
+        if let r = o.recordings { files += Tracks.recordingFiles(try recordingNames(r), first: first.localDate, last: last.localDate) }
+        return Flights.stillThere(hops, files.flatMap { p in
+            Flights.seenAtRest(p) { try? Data(contentsOf: resolvePath($0), options: .mappedIfSafe) }
+        })
+    }
 
     /// _find_flights: look up and save each flight in the GPS history. Never stops the run.
     func findFlights(_ hops: [Hop]) throws -> [String] {
@@ -664,6 +728,9 @@ extension RoadToKML {
             }
             let route = "\(h.origins[0].iata) to \(h.dests[0].iata)", group = FlightTrouble.group(h)
             log("\n  Flight: \(route), between \(a.format("yyyy-MM-dd HH:mm")) and \(b.format("HH:mm")).")
+            if let still = h.still {
+                log("  You were still at \(h.origins[0].iata) at \(Stamp(still, offset: a.offset).format("HH:mm")), by a rough position.")
+            }
             if flightAwareKey.isEmpty {
                 log("  Note: \(RoadToKML.noFlightKey)")
                 flightTroubles.append(FlightTrouble(h, "add a FlightAware key in the Roads tab's Settings to save the path", .noKey))

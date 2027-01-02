@@ -199,7 +199,7 @@ final class DailyRoads: ObservableObject {
         guard points.count >= 2 else { return nil }
         points.sort { $0.time < $1.time }
         let file = jobs.inputsDirectory.appendingPathComponent("daily_\(stem)_Records.json")
-        guard let data = try? Exporter.records([ExportTrack(name: stem, points: points)]),
+        guard let data = try? Exporter.records([ExportTrack(name: stem, points: points, seen: RecordingLog.load(for: csv).allSeen)]),
               (try? data.write(to: file, options: .atomic)) != nil else {
             note("\(stem): couldn't prepare the recording's points.")
             return nil

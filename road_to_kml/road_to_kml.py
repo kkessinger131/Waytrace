@@ -2905,6 +2905,8 @@ def _find_flights(hops):
             print("  Note: to find that flight, add the recording from before with --before, or save it by number with --flight.")
             continue
         print(f"\n  Flight: {h.origins[0][0]} to {h.dests[0][0]}, between {a:%Y-%m-%d %H:%M} and {b:%H:%M}.")
+        if h.still:
+            print(f"  You were still at {h.origins[0][0]} at {h.still.astimezone(a.tzinfo):%H:%M}, by a rough position.")
         if not key:
             print(f"  Note: {NO_KEY}")
             continue
@@ -2975,6 +2977,12 @@ def run_tracks(args, parser):
             eve = road_tracks.points_before(args.before, points, eve)
         line_output = _write_line(args, points, activities, photos) if (args.line or args.line_only) else None
         hops = road_flights.find_hops(points, eve or [])
+        if args.flights and hops:
+            files = list(args.track) + list(args.before or [])
+            if args.recordings:
+                files += road_tracks.recording_files(args.recordings, road_tracks.local_date(min(h.start.t for h in hops)),
+                                                     road_tracks.local_date(max(h.end.t for h in hops)))[0]
+            hops = road_flights.still_there(hops, road_flights.seen_at_rest(files))
         flights = _find_flights(hops) if args.flights else []
         if args.line_only:
             print(f"\nDone. Open {line_output} in Google Earth or any KML viewer.\n")

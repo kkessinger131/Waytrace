@@ -225,23 +225,28 @@ extension RoadToKML {
     /// The recordings in these folders and files that may hold points on the dates, read.
     func recordingSource(_ paths: [String]) -> Tracks.RecordingSource {
         { [unowned self] first, last in
-            var names: [String] = []
-            for p in paths {
-                let url = resolvePath(p)
-                var isDir: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
-                    throw InputError("Recordings: can't find \(p).")
-                }
-                if isDir.boolValue {
-                    let items = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-                    names += Tracks.recordingsInFolder(items).map { (p as NSString).appendingPathComponent($0) }
-                } else {
-                    names.append(p)
-                }
-            }
+            let names = try recordingNames(paths)
             let keep = Tracks.recordingFiles(names, first: first, last: last)
             return (try keep.map { (path: $0, data: try Data(contentsOf: self.resolvePath($0))) }, names.count)
         }
+    }
+
+    func recordingNames(_ paths: [String]) throws -> [String] {
+        var names: [String] = []
+        for p in paths {
+            let url = resolvePath(p)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+                throw InputError("Recordings: can't find \(p).")
+            }
+            if isDir.boolValue {
+                let items = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+                names += Tracks.recordingsInFolder(items).map { (p as NSString).appendingPathComponent($0) }
+            } else {
+                names.append(p)
+            }
+        }
+        return names
     }
 
     /// _write_line: save the line KML; returns its file name.
@@ -336,13 +341,13 @@ extension RoadToKML {
             if o.line || o.lineOnly {
                 let lineOutput = try writeLine(o, read, photos)
                 if o.lineOnly {
-                    if o.flights { _ = try findFlights(Flights.findHops(read.points, eve: read.eve)) }
+                    if o.flights { _ = try findFlights(stillThere(Flights.findHops(read.points, eve: read.eve), o)) }
                     log("\nDone. Open \(lineOutput) in Google Earth or any KML viewer.\n")
                     return lineOutput
                 }
             }
             let hops = Flights.findHops(read.points, eve: read.eve)
-            if o.flights { flights = try findFlights(hops) }
+            if o.flights { flights = try findFlights(stillThere(hops, o)) }
             read.points = Flights.withoutAir(read.points, hops, log: { [unowned self] in self.log($0) })
             // Where the phone's "walking" can't be right it's taken back; what wasn't on foot may
             // have been a train, which the map decides below.

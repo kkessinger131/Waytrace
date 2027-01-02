@@ -493,7 +493,11 @@ matching and batches. It needs a network connection for the map data.
   Waytrace looks up the nonstop flights between those
   airports and keeps the ones that took off and landed when you did; points
   recorded in the air must also lie along the flight's path, far more closely
-  than along any other flight's. If exactly one
+  than along any other flight's. While the GPS rests or has no signal, the
+  recording's log also notes the rough positions iOS still gives (from wifi,
+  mostly), one for each place with the last time there. They're too rough for the
+  roads, but a flight that took off while you were still at the gate wasn't
+  yours. If exactly one
   fits, it's saved; if several do, the run lists them and you tap the right
   one (with two flights to pick, the other one's stay after you pick). Two
   flights or more in one recording are each found, if the phone got a fix where

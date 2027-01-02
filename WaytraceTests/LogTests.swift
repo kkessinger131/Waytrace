@@ -284,6 +284,47 @@ final class WatchTests: XCTestCase {
     }
 }
 
+final class SightingTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_798_000_000)
+    private func spot(_ minutes: Double, _ north: Double = 0) -> RecordingLog.Spot {
+        .init(latitude: 38.85 + north, longitude: -77.04, time: t0.addingTimeInterval(minutes * 60))
+    }
+
+    func testOneForEachPlaceWithTheLastTimeThere() throws {
+        var log = RecordingLog()
+        log.sighted(spot(0))
+        XCTAssertEqual(log, RecordingLog(), "the GPS is on")
+        log.restStarted(at: t0)
+        log.sighted(spot(5))
+        log.sighted(spot(10, 0.0005))
+        XCTAssertEqual(log.rests[0].seen, [spot(10, 0.0005)])
+        log.restEnded(at: t0.addingTimeInterval(700), wokeBy: "12 steps")
+        log.sighted(spot(12))
+        XCTAssertEqual(log.allSeen.count, 1)
+        log.signalLost(at: t0.addingTimeInterval(800))
+        log.sighted(spot(20))
+        log.sighted(spot(200, 3))
+        log.signalFound(at: t0.addingTimeInterval(13000))
+        XCTAssertEqual(log.lost[0].seen, [spot(20), spot(200, 3)])
+        XCTAssertEqual(log.allSeen, [spot(10, 0.0005), spot(20), spot(200, 3)])
+        XCTAssertEqual(try JSONDecoder().decode(RecordingLog.self, from: JSONEncoder().encode(log)), log)
+        log.signalLost(at: t0.addingTimeInterval(14000))
+        for i in 0..<80 { log.sighted(spot(300 + Double(i), Double(i) * 0.1)) }
+        XCTAssertEqual(log.lost[1].seen?.count, 50)
+    }
+
+    func testHandedToARun() throws {
+        let p = TrackPoint(segment: 0, time: t0, latitude: 38.85, longitude: -77.04, horizontalAccuracy: 5)
+        func json(_ t: ExportTrack) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Exporter.records([t])) as? [String: Any])
+        }
+        XCTAssertNil(try json(ExportTrack(name: "a", points: [p]))["waytraceSeen"], "not in a Records.json you export")
+        let seen = try XCTUnwrap(json(ExportTrack(name: "a", points: [p], seen: [spot(5)]))["waytraceSeen"] as? [[String: Any]])
+        XCTAssertEqual((seen[0]["time"] as? NSNumber)?.doubleValue, 1_798_000_300)
+        XCTAssertEqual((seen[0]["latitude"] as? NSNumber)?.doubleValue, 38.85)
+    }
+}
+
 final class UnsavedFlightTests: XCTestCase {
     private let left = ISO8601DateFormatter().date(from: "2026-10-30T22:40:00Z")!
     private func flight(_ from: String?, _ to: String, _ reason: String = "it may have been a connection") -> UnsavedFlight {
@@ -354,12 +395,13 @@ final class UnsavedFlightTests: XCTestCase {
         """
         let u = try JSONDecoder().decode(UnsavedFlights.self, from: Data(old.utf8))
         XCTAssertEqual(u.toAnswer.map(\.route), ["DEN to ORD"])
-        XCTAssertEqual(u.toAnswer[0].why, "More than one flight fits your recording. Tap the one you took.")
+        XCTAssertEqual(u.toAnswer[0].why, "Your recording doesn't quite fit this flight. If you took it, tap it.")
     }
 
     func testWhyItAsks() {
         XCTAssertTrue(asked("DCA", "SFO", .connection).why.hasPrefix("It looks like you changed planes"))
         XCTAssertTrue(asked("DCA", "SFO", .connection, choices: 1).why.hasPrefix("It took longer than a nonstop flight"))
+        XCTAssertEqual(asked("DCA", "SFO", .pick, choices: 2).why, "More than one flight fits your recording. Tap the one you took.")
         XCTAssertEqual(asked(nil, "SFO", .cut).why, "It took off before the recording began, so save it by its number.")
         var lost = asked("DCA", "SFO", .failed)
         lost.reason = "FlightAware has no flight like that"

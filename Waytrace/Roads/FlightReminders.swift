@@ -85,10 +85,11 @@ final class FlightReminders: ObservableObject {
         }
         let points = DailyPlan.points(in: span, from: near.map { store.loadPoints(from: $0.url) })
         guard points.count >= 2 else { return "The recording of that flight isn't on this iPhone any more." }
+        let seen = near.flatMap { RecordingLog.load(for: $0.url).allSeen }
         let input = jobs.inputsDirectory.appendingPathComponent("flight_Records.json")
         let line = jobs.inputsDirectory.appendingPathComponent("flight_line.kml")
         try? FileManager.default.removeItem(at: line)
-        guard let data = try? Exporter.records([ExportTrack(name: "flight", points: points)]),
+        guard let data = try? Exporter.records([ExportTrack(name: "flight", points: points, seen: seen)]),
               (try? data.write(to: input, options: .atomic)) != nil else { return "Couldn't prepare the recording's points." }
         // A line needs no map downloads; it isn't kept.
         let argv = ["--track", jobs.argPath(input), "--date", "all", "--flights", "--line-only", "--output", jobs.argPath(line)]

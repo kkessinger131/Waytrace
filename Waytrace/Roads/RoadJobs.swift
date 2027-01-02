@@ -275,7 +275,7 @@ final class RoadJobs: ObservableObject {
     /// accuracy and walking/driving per point).
     func recordingInput(_ session: TrackSession) throws -> URL {
         let points = TrackStore.shared.loadPoints(from: session.url)
-        let data = try Exporter.records([ExportTrack(name: session.name, points: points)])
+        let data = try Exporter.records([ExportTrack(name: session.name, points: points, seen: RecordingLog.load(for: session.url).allSeen)])
         let url = inputsDirectory.appendingPathComponent("\(session.name)_Records.json")
         try data.write(to: url, options: .atomic)
         return url
@@ -286,15 +286,16 @@ final class RoadJobs: ObservableObject {
     func beforeInput(_ name: String, first: Date) -> URL? {
         // Newest first, back to the last one that began before then (it may have run into it).
         // Names are in the time zone of where they began, so allow a day either way.
-        var near: [[TrackPoint]] = []
+        var near: [[TrackPoint]] = [], seen: [RecordingLog.Spot] = []
         for s in TrackStore.shared.sessions() {
             guard let start = s.startDate, start < first.addingTimeInterval(86400) else { continue }
             near.append(TrackStore.shared.loadPoints(from: s.url))
+            seen += RecordingLog.load(for: s.url).allSeen
             if start < first.addingTimeInterval(-2 * 86400) { break }
         }
         let points = DailyPlan.points(before: first, from: near)
         let url = inputsDirectory.appendingPathComponent("\(name)_before_Records.json")
-        guard !points.isEmpty, let data = try? Exporter.records([ExportTrack(name: name, points: points)]),
+        guard !points.isEmpty, let data = try? Exporter.records([ExportTrack(name: name, points: points, seen: seen)]),
               (try? data.write(to: url, options: .atomic)) != nil else { return nil }
         return url
     }

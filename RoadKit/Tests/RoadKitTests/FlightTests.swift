@@ -92,6 +92,35 @@ final class FlightTests: EngineTestCase {
         XCTAssertEqual(try engine.findFlights(Flights.findHops(waiting(120, 10...13))), ["DCA-ORD UAL2 20261030.kml"])
     }
 
+    /// What was still seen at the gate rules out the flight before. (test_still_seen_at_the_gate)
+    func testStillSeenAtTheGate() throws {
+        // On the ground until three hours before the take-off, and the phone off in the air.
+        let pts = day(air: false).map { $0.t! < at(0) ? TrackPoint($0.t!.adding(seconds: -3 * 3600), $0.lat, $0.lon, 10, "WALKING") : $0 }
+        var landed = true
+        engine.services.flightAware = { [unowned self] url, _ in
+            if url.contains("/track") { return self.answer(url.contains("UAL2-1") ? self.track(0, 110) : self.track(-90, 20)) }
+            return self.answer(["flights": [["segments": [self.flight("AAL9", -90, 20)]], ["segments": [self.flight("UAL2", 0, landed ? 110 : nil)]]]])
+        }
+        func run(_ seen: (Double, Double)...) throws -> [String] {
+            engine.flightChoices = []
+            engine.flightTroubles = []
+            return try engine.findFlights(Flights.stillThere(Flights.findHops(pts), seen.map { (t: at($0.0).date, lat: dca.lat + $0.1, lon: dca.lon) }))
+        }
+        XCTAssertEqual(try run(), [])
+        XCTAssertEqual(engine.flightChoices.map(\.ident), ["AAL9", "UAL2"])
+        XCTAssertEqual(try run((-25, 0.2), (-400, 0), (115, 3)), [], "somewhere else, or before the last point")
+        XCTAssertEqual(engine.flightChoices.count, 2)
+        XCTAssertEqual(try run((30, 0)), [], "after both took off: not settled by that")
+        XCTAssertEqual(engine.flightChoices.count, 2)
+        landed = false
+        XCTAssertEqual(try run((-25, 0)), [])
+        XCTAssertEqual(engine.flightTroubles.map(\.kind), [.again], "the one it was hasn't landed yet, for FlightAware")
+        landed = true
+        XCTAssertEqual(try run((-100, 0), (-25, 0.003)), ["DCA-ORD UAL2 20261030.kml"])
+        XCTAssertEqual(engine.flightTroubles, [])
+        XCTAssertTrue(engine.log.text.contains("  You were still at DCA at "))
+    }
+
     func testAShortLayover() {
         let there = day(air: false)
         let on = there.map { TrackPoint($0.t!.adding(seconds: 5 * 3600), 37.6188 - 0.0002, -122.3754, 10, "WALKING") }.suffix(8)

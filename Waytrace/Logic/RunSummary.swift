@@ -31,7 +31,7 @@ enum RunSummary {
             } else if t.contains("WARNING: couldn't look this flight up") {
                 problems.append("a flight couldn't be looked up")
             } else if t.contains("flight(s) could be it") {
-                let ask = "more than one flight fits, so open Waytrace to pick yours"
+                let ask = "it isn't clear which flight you took, so open Waytrace to pick it"
                 if !problems.contains(ask) { problems.append(ask) }
             } else if t.contains("been a connection: if so,") || t.contains("probably a connection. Save each") {
                 if !problems.contains(where: { $0.hasPrefix("a flight looks like a connection") }) {

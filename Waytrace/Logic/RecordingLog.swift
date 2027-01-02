@@ -34,6 +34,9 @@ struct RecordingLog: Codable, Equatable, Sendable {
         var from: Date
         var to: Date?
         var wokeBy: String?
+        /// Where the phone still was meanwhile, by positions too rough to save (from wifi, mostly):
+        /// one for each place, with the last time there. Tells when a flight can't have left yet.
+        var seen: [Spot]?
     }
 
     /// The battery level, noted when recording starts and stops, when the GPS rests or wakes,
@@ -95,6 +98,25 @@ struct RecordingLog: Codable, Equatable, Sendable {
     mutating func signalFound(at t: Date) {
         if let i = lost.indices.last, lost[i].to == nil { lost[i].to = t }
     }
+
+    /// As vague as a position may be to be noted in `seen`.
+    static let roughest = 100.0
+
+    /// A rough position while the GPS rests or there's no signal.
+    mutating func sighted(_ s: Spot) {
+        func note(_ r: inout Rest) {
+            var all = r.seen ?? []
+            if let last = all.last, Geo.distance(last.latitude, last.longitude, s.latitude, s.longitude) < 1000 { all.removeLast() }
+            r.seen = (all + [s]).suffix(50)
+        }
+        if let i = rests.indices.last, rests[i].to == nil {
+            note(&rests[i])
+        } else if let i = lost.indices.last, lost[i].to == nil {
+            note(&lost[i])
+        }
+    }
+
+    var allSeen: [Spot] { (rests + lost).flatMap { $0.seen ?? [] } }
 
     /// How the GPS woke, counted ("12 steps" and "15 steps" both count as steps).
     var wakeCounts: [(reason: String, count: Int)] {

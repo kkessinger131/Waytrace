@@ -47,6 +47,8 @@ struct ExportTrack: Sendable {
     let points: [TrackPoint]
     /// Times Waytrace wasn't running during the recording (from its log).
     var gaps: [RecordingLog.Gap] = []
+    /// Where the phone was while the GPS rested, for a Road to KML run to tell flights apart.
+    var seen: [RecordingLog.Spot] = []
 }
 
 enum Exporter {
@@ -327,7 +329,12 @@ enum Exporter {
             }
             locations.append(r)
         }
-        return try JSONSerialization.data(withJSONObject: ["locations": locations],
+        var out: [String: Any] = ["locations": locations]
+        let seen = tracks.flatMap(\.seen)
+        if !seen.isEmpty {
+            out["waytraceSeen"] = seen.map { ["latitude": $0.latitude, "longitude": $0.longitude, "time": $0.time.timeIntervalSince1970] }
+        }
+        return try JSONSerialization.data(withJSONObject: out,
                                           options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
     }
 

@@ -69,7 +69,9 @@ struct UnsavedFlight: Codable, Equatable, Identifiable, Sendable {
         case .connection:
             return "It took longer than a nonstop flight: a long wait at the airport, or you changed planes. If one of these was your flight, tap it. If you changed planes, save each flight by its number."
         case .pick:
-            return "More than one flight fits your recording. Tap the one you took."
+            return choices.count == 1
+                ? "Your recording doesn't quite fit this flight. If you took it, tap it."
+                : "More than one flight fits your recording. Tap the one you took."
         case .cut:
             return "It took off before the recording began, so save it by its number."
         case .failed, .key, .later:

@@ -71,7 +71,8 @@ AIRLINES = {                         # IATA -> ICAO, where people usually know t
 
 # start, end: the last and first points on the ground. A flight that these points only have a part of
 # (they begin or end in the air) has no origins or no dests, and start or end is in the air then.
-Hop = namedtuple("Hop", "start end air origins dests")
+# still: when a position too rough to be a point last had you at the airport, after `start` (see seen_at_rest).
+Hop = namedtuple("Hop", "start end air origins dests still", defaults=(None,))
 Choice = namedtuple("Choice", "ident day origin dest text")
 # What a hop was: the flight and its positions when it's certain, else the flights it could have been.
 # `connection` says why it may have been two flights or more, with no point on the ground between them.
@@ -397,6 +398,42 @@ def find_hops(points, eve=()):
     return hops
 
 
+def seen_at_rest(paths):
+    """The rough positions (from wifi, mostly) that a Waytrace recording got while its GPS rested
+    or had no signal, as (time, lat, lon): from the log beside a recording's CSV, or kept in the
+    Records.json the app makes of it. They're too rough for the roads, but say where you still were."""
+    seen = []
+    for path in paths:
+        stem, ext = os.path.splitext(path)
+        try:
+            if ext.lower() == ".csv":
+                with open(stem + ".log.json", encoding="utf-8") as fh:
+                    log = json.load(fh)
+                spots = [s for r in (log.get("rests") or []) + (log.get("lost") or []) for s in r.get("seen") or []]
+            elif ext.lower() == ".json":
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+                spots = json.loads(text)["waytraceSeen"] if '"waytraceSeen"' in text else []
+            else:
+                continue
+            seen += [(datetime.fromtimestamp(float(s["time"]), timezone.utc), float(s["latitude"]), float(s["longitude"]))
+                     for s in spots]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return seen
+
+
+def still_there(hops, seen):
+    """The hops, with the last time you were seen at the airport before each (`still`)."""
+    out = []
+    for h in hops:
+        until = h.air[0].t if h.air else h.end.t
+        at = [t for t, lat, lon in seen if h.start.t < t < until
+              and haversine(lat, lon, h.start.lat, h.start.lon) <= AIRPORT_M] if h.origins and h.dests else []
+        out.append(h._replace(still=max(at)) if at else h)
+    return out
+
+
 def _ground(pts, i, step, end, sure):
     """The first point in the air can come long after the last one on the ground (the phone rested
     at the gate), which makes the way between them look too slow for a flight; the same after
@@ -535,7 +572,7 @@ def identify(hop, key, log=print, have=lambda name: False):
                           "save its KML from flightaware.com (View track log > Google Earth)")
     start = max(hop.start.t - timedelta(hours=6), now - MAX_AGE + timedelta(minutes=5))
     end = min(hop.end.t, now + timedelta(days=1))
-    seen, flying = {}, False
+    seen, flying = {}, []
     for _, o in hop.origins[:2]:
         for _, d in hop.dests[:2]:
             data = _get(f"/airports/{o}/flights/to/{d}",
@@ -547,11 +584,22 @@ def identify(hop, key, log=print, have=lambda name: False):
                 f = segs[0]
                 off, on = _t(f.get("actual_off")), _t(f.get("actual_on"))
                 if off and not on and off >= hop.start.t - TIME_SLOP:
-                    flying = True
+                    flying.append(off)
                 if off and on and off >= hop.start.t - TIME_SLOP and on <= hop.end.t + TIME_SLOP:
                     seen.setdefault(f["fa_flight_id"], f)
+    # It can't have taken off while you were still seen at the airport. If that leaves none, something
+    # is off: then it's for you to say.
+    since, odd = hop.start.t, False
+    if hop.still and seen:
+        later = {i: f for i, f in seen.items() if _t(f["actual_off"]) >= hop.still - TIME_SLOP}
+        if later:
+            seen, since = later, hop.still
+        elif any(off >= hop.still - TIME_SLOP for off in flying):
+            seen = {}
+        else:
+            odd = True
     # the least time to spare first
-    spare = lambda f: ((hop.end.t - hop.start.t) - (_t(f["actual_on"]) - _t(f["actual_off"]))).total_seconds()   # noqa: E731
+    spare = lambda f: ((hop.end.t - since) - (_t(f["actual_on"]) - _t(f["actual_off"]))).total_seconds()   # noqa: E731
     found = sorted(seen.values(), key=lambda f: (spare(f), f["fa_flight_id"]))
     if not found:
         if flying:
@@ -588,6 +636,6 @@ def identify(hop, key, log=print, have=lambda name: False):
             left = [c[1] for c in close] + flown[4:]
             return Found(None, None, could(left), longer if left else "no nonstop flight between those airports fits these points")
         return Found(None, None, could(found))
-    if len(found) == 1 and not longer:
+    if len(found) == 1 and not longer and not odd:
         return Found(found[0], get_track(found[0], key, log), [])
     return Found(None, None, could(found), longer)

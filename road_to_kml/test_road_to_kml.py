@@ -31,6 +31,7 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -2015,6 +2016,16 @@ def flight_day(ident="UAL512", air=True, wait=1200, late=900, drive=True, taxiin
     return pts
 
 
+def write_seen(path, seen):
+    """A recording's log: where the phone was while its GPS rested, (time, airport code, north in
+    degrees), the last one while it had no signal."""
+    spots = [{"time": t.timestamp(), "latitude": FA_AIRPORTS[c][1] + north, "longitude": FA_AIRPORTS[c][2] - 0.004} for t, c, north in seen]
+    log = {"gaps": [], "battery": [], "rests": [{"from": 1.0, "to": 2.0, "wokeBy": "12 steps"}, {"from": 3.0, "to": 4.0, "seen": spots[:-1]}],
+           "lost": [{"from": 5.0, "to": 6.0, "seen": spots[-1:]}]}
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(log, fh)
+
+
 def connection_day(seen=0, wait=1200):
     """UAL512 to ORD, then a flight to SFO, with no fix at ORD: a point every 20 s for the first
     `seen` minutes, and none after that until SFO."""
@@ -2418,6 +2429,70 @@ class FlightTests(TempDirTest):
         found = rf.identify(hop, "k", log=lambda s: None)
         self.why = found.connection
         return rf.flight_name(found.flight) if found.flight else None, [c.ident for c in found.choices]
+
+    def test_still_seen_at_the_gate(self):
+        """A three-hour wait, and the phone off in the air: what was still seen at the gate rules out
+        the flight before."""
+        day = flight_day("AAL731", air=False, wait=3 * 3600)
+        self.assertEqual(self.which(day), (None, ["UAL512", "AAL731"]))
+
+        def seen(*spots):
+            write_seen("rec.log.json", spots)
+            hop, = rf.still_there(rf.find_hops(self.points(day)), rf.seen_at_rest(["rec.csv"]))
+            found = rf.identify(hop, "k", log=lambda s: None)
+            return hop.still, rf.flight_name(found.flight) if found.flight else None, [c.ident for c in found.choices]
+        gate = (utc(30, 16, 5), "DCA", 0.003)
+        self.assertEqual(seen((utc(30, 14, 0), "DCA", 0.0), gate), (gate[0], "DCA-ORD AAL731 20261030", []))
+        # somewhere else, before the last point or after the landing: says nothing
+        both = (None, None, ["UAL512", "AAL731"])
+        self.assertEqual(seen((utc(30, 16, 5), "DCA", 0.1), (utc(30, 13, 0), "DCA", 0.0)), both)
+        self.assertEqual(seen((utc(30, 16, 5), "ORD", 0.0), (utc(30, 18, 50), "DCA", 0.0)), both)
+        # after every flight that fits took off: something's off, so nothing is saved by itself
+        late = utc(30, 17, 30)
+        self.assertEqual(seen(gate, (late, "DCA", 0.0)), (late, None, ["UAL512", "AAL731"]))
+        day = flight_day(air=False)
+        self.assertEqual(self.which(day), ("DCA-ORD UAL512 20261030", []))
+        self.assertEqual(seen(gate), (gate[0], None, ["UAL512"]))
+
+    def test_still_seen_at_the_gate_in_a_run(self):
+        """The log is found beside each recording a run reads."""
+        day = flight_day("AAL731", air=False, wait=3 * 3600, drive=False)
+        os.mkdir("recs")
+        seen = [(utc(30, 14, 0), "DCA", 0.0), (utc(30, 16, 5), "DCA", 0.003)]
+        for stem, argv in (("one", ["--track", "one.csv"]), ("recs/2026-10-30_09-00-00", ["--track", "none.csv", "--recordings", "recs"]),
+                           ("first", ["--track", "second.csv", "--before", "first.csv"])):
+            write_recording(f"{stem}.csv", day[:8] if stem == "first" else day)
+            write_recording("second.csv", day[8:])
+            write_recording("none.csv", [(7200, *FA_AIRPORTS["DCA"][1:3])])
+            for name in (x for x in os.listdir(".") if x.startswith("DCA-ORD")):
+                os.remove(name)
+            out = run_main([*argv, "--flights", "--line-only", "--output", "l.kml"])[1]
+            self.assertIn("so it may have been a connection", out, stem)
+            write_seen(f"{stem}.log.json", seen)
+            out = run_main([*argv, "--flights", "--line-only", "--output", "l.kml"])[1]
+            self.assertIn("  You were still at DCA at 12:05, by a rough position.", out, stem)
+            self.assertTrue(os.path.exists("DCA-ORD AAL731 20261030.kml"), stem)
+
+    def test_seen_at_the_gate_in_what_the_app_makes(self):
+        with open("a.json", "w", encoding="utf-8") as fh:
+            json.dump({"locations": [], "waytraceSeen": [{"time": 1793376300, "latitude": 38.85, "longitude": -77.04}]}, fh)
+        write_recording("b.csv", [(0, 1, 1)])
+        with open("c.log.json", "w", encoding="utf-8") as fh:
+            fh.write('{"rests": [{"seen": [{"time": "x"}]}], "lost": null}')
+        for name in ("d.json", "e.log.json"):
+            with open(name, "w", encoding="utf-8") as fh:
+                fh.write("[1, 2")
+        self.assertEqual(rf.seen_at_rest(["a.json", "b.csv", "c.csv", "d.json", "e.csv", "f.csv", "g.kml"]),
+                         [(datetime.fromtimestamp(1793376300, timezone.utc), 38.85, -77.04)])
+
+    def test_still_at_the_gate_and_the_flight_has_not_landed_yet(self):
+        day = flight_day("AAL731", air=False, wait=3 * 3600)
+        flights = [dict(f, actual_on=None) if f["ident"] == "AAL731" else f for f in FA_FLIGHTS]
+        hop, = rf.find_hops(self.points(day))
+        with mock.patch.dict(globals(), FA_FLIGHTS=flights):
+            self.assertEqual(rf.identify(hop, "k", log=lambda s: None).choices[0].ident, "UAL512")
+            with self.assertRaisesRegex(rf.FlightError, "doesn't have its landing yet"):
+                rf.identify(hop._replace(still=utc(30, 16, 5)), "k", log=lambda s: None)
 
     def test_taxiing_is_left_out_of_the_roads(self):
         day = flight_day(taxiing=True)
